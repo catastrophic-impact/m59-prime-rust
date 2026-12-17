@@ -4,3 +4,10 @@
 target/
 __pycache__/
 *.save
+
+# local development notes and tools, never published
+/CLAUDE.md
+/DEVNOTES.md
+/devnotes/
+/claude_tools/
+/.claude/
