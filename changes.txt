@@ -1,1 +1,2 @@
 0001 First public version of the Rust server, client and launcher, with the game source and a setup script.
+0002 Art and sounds download from our own releases page, with credits in NOTICE.md.

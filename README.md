@@ -43,7 +43,7 @@ cd m59-prime-rust
 ./play.sh
 ```
 
-`setup.sh` downloads Rust, Node and the game's art and sounds (about 490 MB), builds everything and puts it in `play/`. It installs nothing outside this folder. Your saved worlds are in `play/`, and running `setup.sh` again keeps them.
+`setup.sh` downloads Rust, Node and the game's art and sounds (about 383 MB), builds everything and puts it in `play/`. It installs nothing outside this folder. Your saved worlds are in `play/`, and running `setup.sh` again keeps them.
 
 In the launcher, start a world and press Play. Type any name and password at the login screen to make your account.
 
@@ -59,7 +59,7 @@ After changing something under `game/kod/`, run `./setup.sh` again.
 
 ## Art and sounds
 
-They are not part of this repository. `game/get_assets.sh` downloads them on your machine from a release of [Meridian Shards](https://github.com/jboullion/meridian-shards).
+They are not part of the source code and not covered by the GPL (see [NOTICE.md](NOTICE.md) for credits). `setup.sh` downloads them from this project's releases page.
 
 ## License and credits
 
