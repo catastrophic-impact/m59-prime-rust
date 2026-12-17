@@ -1476,6 +1476,31 @@ messages:
       return oTarget = $ OR oTarget = self;
    }
 
+   HuntCanReach(what = $)
+   "Can it walk to this foe AND back? (A gate blocks the way there; a pit can be dropped into and not left.)"
+   {
+      local oRoom, iRow, iCol, iFr, iFc;
+
+      oRoom = Send(poOwner,@GetRoomData);
+      iRow = Send(what,@GetRow);
+      iCol = Send(what,@GetCol);
+      iFr = Send(what,@GetFineRow);
+      iFc = Send(what,@GetFineCol);
+      if FindPathStepBSP(oRoom,Send(self,@GetRow),Send(self,@GetCol),Send(self,@GetFineRow),Send(self,@GetFineCol),
+                         *iRow,*iCol,*iFr,*iFc,self) <> 1
+      {
+         return FALSE;
+      }
+
+      iRow = Send(self,@GetRow);
+      iCol = Send(self,@GetCol);
+      iFr = Send(self,@GetFineRow);
+      iFc = Send(self,@GetFineCol);
+
+      return FindPathStepBSP(oRoom,Send(what,@GetRow),Send(what,@GetCol),Send(what,@GetFineRow),Send(what,@GetFineCol),
+                             *iRow,*iCol,*iFr,*iFc,what) = 1;
+   }
+
    HuntFoe()
    "The nearest foe in its room (within 120 squares: the far ones it walks to first, see HuntStep) ($ if none): a fighting monster that is no companion, minion or townsperson."
    {
@@ -1494,8 +1519,16 @@ messages:
             // (only a foe nearer than the best so far is weighed: the estimate costs a few calls)
             if iDist < iBest AND Send(self,@PathCanKill,#oFoe=o,#iMargin=Send(Send(SYS,@GetPrime),@PBotHuntMargin))
             {
-               iBest = iDist;
-               oBest = o;
+               if Send(self,@HuntCanReach,#what=o)
+               {
+                  iBest = iDist;
+                  oBest = o;
+               }
+               else
+               {
+                  // no way there and back (a gate, a pit): skipped until it has roamed
+                  plHuntSkip = Cons(o,plHuntSkip);
+               }
             }
          }
       }

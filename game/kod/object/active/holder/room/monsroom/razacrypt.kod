@@ -338,6 +338,15 @@ messages:
 
    NewHold(what = $, new_row = $, new_col = $)
    {
+      // Ours: the lever gate is always open. The room's geometry comes back closed after a restart,
+      // so it is opened for whoever walks in; a player's client is told as well.
+      MoveSectorBSP(prmRoom, SECTOR_DOOR, ANIMATE_CEILING_LIFT, 172, 0);
+      if IsClass(what, &User)
+      {
+         Post(self,@SetSector,#sector=SECTOR_DOOR,#animation=ANIMATE_CEILING_LIFT,
+              #height=172,#speed=0);
+      }
+
       if IsClass(what, &MummyNoTreasure)
       {
          piPit_Monsters = piPit_Monsters + 1;
@@ -450,7 +459,7 @@ messages:
 
       Send(self,@SomethingWaveRoom,#wave_rsc=razacrypt_door1_rsc,#what=poLever1);
       Send(self,@SetSector,#sector=SECTOR_DOOR,#animation=ANIMATE_CEILING_LIFT,
-           #height=84,#speed=128);
+           #height=172,#speed=128);
 
       Send(poLever1,@SetSwitched,#switched=FALSE);
       Send(poLever2,@SetSwitched,#switched=FALSE);
@@ -493,7 +502,7 @@ messages:
 
       Send(self,@SomethingWaveRoom,#wave_rsc=razacrypt_door1_rsc,#what=poLever1);
       Send(self,@SetSector,#sector=SECTOR_DOOR,#animation=ANIMATE_CEILING_LIFT,
-           #height=84,#speed=0);
+           #height=172,#speed=0);
 
       Send(self,@ResetMonstersInFinal);
 
@@ -509,6 +518,17 @@ messages:
          return;
       }
 
+      // Ours: cleared by bots (no player behind the gate), the mummies are back in a minute,
+      // the black one included. FightTimer waits for players to leave first.
+      if ptDoor = $
+         AND Send(self,@CountInFinal,#count=COUNT_MONSTERS) = 0
+         AND Send(self,@CountInFinal,#count=COUNT_PLAYERS) = 0
+      {
+         ptDoor = CreateTimer(self,@FightTimer,60000);
+
+         return;
+      }
+
       if Send(self,@CountInFinal,#count=COUNT_MONSTERS) = 0
          AND Send(self,@CountInFinal,#count=COUNT_PLAYERS) <> 0
       {
@@ -521,7 +541,7 @@ messages:
 
          Send(self,@SomethingWaveRoom,#wave_rsc=razacrypt_door1_rsc,#what=poLever1);
          Send(self,@SetSector,#sector=SECTOR_DOOR,#animation=ANIMATE_CEILING_LIFT,
-              #height=84,#speed=0);
+              #height=172,#speed=0);
 
          ptDoor = CreateTimer(self,@FightTimer,FIGHT_TIME);
       }

@@ -3,3 +3,5 @@
 0003 Play with others: a switch in the launcher lets other computers join (LAN, or the Internet with a forwarded port); accounts are made by whoever runs the server. Idle connections are dropped after 30 minutes.
 0004 Client: ignore list, profanity filter (off by default), edit your own character description, windows that glow at night, fireworks, splashing while wading.
 0005 Client: smoother arm swing when walking.
+0006 Bots only pick monsters they can walk to and back from (no more going for mummies behind the lever gate or down the pit in the Raza mausoleum).
+0007 The lever gate in the Raza mausoleum stays open, and the mummies behind it (shadow mummy included) come back a minute after they are cleared.
