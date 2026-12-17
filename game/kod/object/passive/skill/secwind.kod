@@ -1,0 +1,159 @@
+// Meridian 59, Copyright 1994-2012 Andrew Kirmse and Chris Kirmse.
+// All rights reserved.
+//
+// This software is distributed under a license that is described in
+// the LICENSE file that accompanies it.
+//
+// Meridian is a registered trademark.
+
+
+////////////////////////////////////////////////////////////////////////////////
+SecondWind is Skill
+
+constants:
+
+   include blakston.khd
+   include protocol.khd   
+
+resources:
+
+   include secwind.lkod
+
+   SecondWind_name_rsc = "second wind"
+   SecondWind_icon_rsc = isecwind.bgf
+   SecondWind_desc_rsc = \
+      "Second wind lets a hardened fighter recover between battles.  After "
+      "ten seconds without fighting, you regenerate health and mana: 1 point "
+      "per second at first, up to 4 per second as your skill nears perfection."
+
+   SecondWind_skill_intro = \
+      "Weaponcraft Lv. 4: The ability to press on even when exhausted."
+
+   SecondWind_success = "You catch your second wind!"
+   SecondWind_sound = wscndwnd.ogg
+
+classvars:
+
+   vrName = SecondWind_name_rsc
+   vrIcon = SecondWind_icon_rsc
+   vrDesc = SecondWind_desc_rsc
+
+   vrSkill_intro = SecondWind_skill_intro
+
+   viIndefinite = ARTICLE_NONE
+   viDefinite = ARTICLE_NONE
+
+   viSkill_num = SKID_SECOND_WIND
+   viSchool = SKS_FENCING
+   viSkill_Level = 4
+   viChance_to_Increase = 50
+   viMeditate_ratio = 40
+
+   viSkillExertion = 0
+   vbCheck_exertion = FALSE
+
+   vbAutomatic = TRUE
+   
+   viShow_enchantment_icon = 0x02
+
+properties:
+
+messages:
+
+   GetRequisiteStat(who=$)
+   "Varies from skill to skill and spell to spell."
+   {
+      return Send(who,@GetStamina);
+   }
+
+   SkillFailed(who=$)
+   {
+      // Override base class behavior to do nothing.  Base class sends a
+      // spammy message if we fail.
+      return;
+   }
+
+   DoSkill(who=$)
+   "Prime: Second Wind is a passive regeneration (kod/object/prime/primeclasses.kod SecondWindFor); the old vigor boost is gone."
+   {
+      return;
+   }
+
+   GetWaitTime(who=$)
+   {
+      local iStamina, iWaitTime;
+
+      if who = $
+      {
+         Debug("GetWaitTime called with bad who.");
+
+         return FALSE;
+      }
+
+      iStamina = Send(self,@GetRequisiteStat,#who=who);
+      iWaitTime = ((100-iStamina) * Send(who,@GetSkillAbility,#Skill_num=viSkill_num)/100) + iStamina;
+      // 5 to 10 minutes wait time before you can leap into the action again.
+      iWaitTime = (600 - (iWaitTime*3)) * 1; // * 1000
+
+      return iWaitTime;
+   }
+
+   GetInitialChance(who = $)
+   "This is the initial chance to advance."
+   {
+      // No easy-cheezing it.  No advancement if you have an "easy" way
+      // to trigger the skill.  This includes tokens, cursed rings, or
+      // (token) deaths.
+      if Send(who,@PossessesA,#class=&Token)
+         OR Send(send(who,@GetOwner),@GetRoomNum) = RID_UNDERWORLD
+      {
+         // No initial chance to succeed; that is, you will always fail to advance.
+         return 0;
+      }
+
+      propagate;
+   }
+
+   ShowEnchantmentIcon(type = $)
+   {
+      return viShow_enchantment_icon & 0x02;
+   }
+
+   SendTimeDesc(who=$)
+   {
+      local iDuration, iTimer;
+
+      iTimer = Send(who,@GetSecondWindTimer);
+      if iTimer = $
+      {
+         propagate;
+      }
+
+      if IsTimer(iTimer)
+      {
+         iDuration = GetTimeRemaining(iTimer);
+      }
+      else
+      {
+         // Should be an integer.
+         iDuration = iTimer;
+      }
+
+      // If we somehow ended up with $, set iDuration to 0. This isn't
+      // likely to happen, but check anyway.
+      if iDuration = $
+      {
+         iDuration = 0;
+      }
+
+      iDuration = iDuration / 1000;
+
+      // This message picks the appropriate resources for the duration given,
+      // and sends them to the user.
+      Send(self,@SendTimeRemaining,#iTime=iDuration);
+
+      return;
+   }
+
+end
+////////////////////////////////////////////////////////////////////////////////

@@ -1,0 +1,658 @@
+// Meridian 59, Copyright 1994-2012 Andrew Kirmse and Chris Kirmse.
+// All rights reserved.
+//
+// This software is distributed under a license that is described in
+// the LICENSE file that accompanies it.
+//
+// Meridian is a registered trademark.
+
+
+////////////////////////////////////////////////////////////////////////////////
+Skill is PassiveObject 
+
+constants:
+
+   include blakston.khd
+
+   // Ours: practice (ImproveAbility). Chances are in hundredths of a percent.
+   // These are the full pace; a skill's viPractice_slowness divides the chance and the cap and
+   // multiplies the ramp (2 since 2026-10-20 for all but block and dodge: every gain takes
+   // exactly twice the uses, where halving the chance alone wouldn't, as the ramp does much of
+   // the work).
+   // The chance at a skill's start: GetInitialChance (pace and Intellect) times this
+   // (an average weapon's 30 makes about 8%, with Intellect a little more)
+   PRACTICE_PACE_NUM = 800
+   PRACTICE_PACE_DEN = 30
+   // Each use without a gain adds 1/PRACTICE_RAMP of the starting chance: 20 doubles it
+   PRACTICE_RAMP = 20
+   // The most a single use can have
+   PRACTICE_MAX_CHANCE = 5000
+   // The foe's level against 10 + half our ability, as thousandths, kept within these
+   PRACTICE_FOE_MIN = 250
+   PRACTICE_FOE_MAX = 1500
+   // A target that isn't a monster counts as this level
+   PRACTICE_FOE_LEVEL = 60
+   // Each learn point (GetTotalLearnPoints) takes this many thousandths off, down to the floor
+   PRACTICE_LP_COST = 25
+   PRACTICE_LP_FLOOR = 250
+
+resources:
+
+   include skill.lkod
+
+   skill_name_rsc = "skill"
+   skill_icon_rsc = light.bgf
+   skill_desc_text_rsc = "This is a skill."
+   skill_intro_rsc = "One of several agile skills."
+
+   skill_bad_target = "You can't cast %s on %s%s!"
+   skill_out_of_range = "%s%s is out of range."
+
+   skill_too_tired = "You are too tired to use your %s skill!"
+   skill_failed_by_chance = "Your %s attempt was unsuccessful."
+   
+   skill_sound_fail = spelfail.ogg
+
+   skill_desc_rsc = "SCHOOL : %s         LEVEL : %i \n\n%s%r%r"
+   skill_school_fencing = "Weaponcraft"
+   skill_school_brawling = "Brawling"
+   skill_school_thievery = "Thievery"
+
+   skill_meditate_ratio_rsc = \
+      "\n\nIt will cost you %i training points to improve in this skill."
+
+   skill_nothing = " "
+
+classvars:
+
+   vrName = skill_name_rsc
+   vrIcon = skill_icon_rsc
+   vrDesc = skill_desc_text_rsc
+   vrSkill_intro = skill_intro_rsc
+
+   vrFailed = skill_failed_by_chance
+
+   viIndefinite = ARTICLE_NONE
+   viDefinite = ARTICLE_NONE
+
+   viSkill_num = $
+   viSchool = $
+
+   viSkill_level = 1
+
+   // Initial chance to increase, modified by Intellect. Ours: the skill's pace in practice
+   // (ImproveAbility): 30 is an average weapon's
+   viChance_to_Increase = 25
+   // Ours: how many times slower than the full practice pace this skill improves (ImproveAbility,
+   // GetPracticeChance): 2 for most since 2026-10-20; block and dodge keep 1
+   viPractice_slowness = 2
+   // This is NOT the same as the chance to increase. This determines how many training points a player needs to spend per improvement.
+   // So it's not x improvements in 100 attempts, but 1 improvement per X points.
+   viMeditate_ratio = 100
+
+   viskillExertion = 2
+   vbCheck_Exertion = TRUE
+
+   // Shows up on pull-down menus, if FALSE some skills, like Parry and Dodge,
+   //  are solely passive, and are TRUE
+   vbAutomatic = FALSE
+
+   // Default animation speed for icon if set to 0, then no animation.
+   viAnimationSpeed = 0
+
+   viAnimation_start = 1
+   viAnimation_end = 1
+   viIcon_animation_start = 2
+   viIcon_animation_end = 2
+
+   // Maybe one day we'll have cleave or a 2-handed weapon that does area dmg.
+   vbIsAreaEffect = FALSE
+
+properties:
+
+   plPrerequisites = $
+   piMeditate_ratio = 100
+
+messages:
+
+   Constructed()
+   {
+      piMeditate_ratio = viMeditate_ratio;
+
+      propagate;
+   }
+
+   Delete()
+   {
+      Send(SYS,@Deleteskill,#what=self);
+
+      propagate;
+   }
+
+   GetSchoolStr()
+   {
+      local oSchool;
+
+      oSchool = skill_school_fencing;
+
+      if viSchool = SKS_BRAWLING
+      {
+         oSchool = skill_school_brawling;
+      }
+
+      if viSchool = SKS_THIEVERY
+      {
+         oSchool = skill_school_thievery;
+      }
+
+      return oSchool;
+   }
+
+   OfferToNewCharacters()
+   {
+      if viSkill_Level < 2
+      {
+         return TRUE;
+      }
+
+      return FALSE;
+   }
+
+   ShowDesc(who=$)
+   {
+      local rSchool;
+
+      rSchool = skill_school_fencing;
+
+      if viSchool = SKS_BRAWLING
+      {
+         rSchool = skill_school_brawling;
+      }
+
+      if viSchool = SKS_THIEVERY
+      {
+         rSchool = skill_school_thievery;
+      }
+
+      // Base description.
+      AddPacket(4,skill_desc_rsc, 4,rSchool, 4,viSkill_Level, 4,vrDesc);
+
+      // Add time resource if appropriate.
+      Send(self,@SendTimeDesc,#who=who);
+      
+      // Add meditate ratio.
+      if piMeditate_ratio = 0
+      {
+         AddPacket(4,skill_nothing);
+      }
+      else
+      {
+         AddPacket(4,skill_meditate_ratio_rsc,4,piMeditate_ratio);
+      }
+
+      return;
+   }
+
+   SendTimeDesc()
+   {
+      AddPacket(4,skill_nothing);
+
+      return;
+   }
+
+   GetValue()
+   {
+      local i,j;
+
+      i = 1;
+      j = 2;
+
+      while i < viSkill_level
+      {
+         j = j * 2;
+         i = i + 1;
+      }
+
+      return 250 * j;
+   }
+
+   GetSchool()
+   {
+      return viSchool;
+   }
+   
+   KarmaCheck()
+   {
+      return TRUE;
+   }
+
+   GetDivision()
+   {
+      return LEARN_DIVISION_COMBAT;
+   }
+
+   GetDivisionReq(who=$)
+   {
+      return Send(who,@GetAgility);
+   }
+   
+   GetPrimaryStat()
+   {
+      if (viSkill_Num = SKID_DEFAULT)
+         OR (viSkill_Num = SKID_BRAWLING)
+         OR (viSkill_Num = SKID_PROFICIENCY_MACE)
+         OR (viSkill_Num = SKID_PROFICIENCY_HAMMER)
+      {
+         return STAT_ID_MIGHT;
+      }
+   
+      if (viSkill_Num = SKID_SECOND_WIND)
+      {
+         return STAT_ID_STAMINA;
+      }
+
+      if (viSkill_Num = SKID_DODGE)
+         OR (viSkill_Num = SKID_PARRY)
+         OR (viSkill_Num = SKID_ASSESS)
+         OR (viSkill_Num = SKID_BLOCK)
+         OR (viSkill_Num = SKID_DISARM)
+         OR (viSkill_Num = SKID_SLASH)
+         OR (viSkill_Num = SKID_THRUST)
+         OR (viSkill_Num = SKID_PUNCH)
+         OR (viSkill_Num = SKID_KICK)
+         OR (viSkill_Num = SKID_PROFICIENCY_SCIMITAR)
+         OR (viSkill_Num = SKID_PROFICIENCY_AXE)
+      {
+         return STAT_ID_AGILITY;
+      }
+
+      if (viSkill_Num = SKID_FIRE)
+         OR (viSkill_Num = SKID_PROFICIENCY_SWORD)
+         OR (viSkill_Num = SKID_PROFICIENCY_BOW)
+         OR (viSkill_Num = SKID_PROFICIENCY_SHORT_SWORD)
+         OR (viSkill_Num = SKID_PROFICIENCY_SHORTSWORD)
+      {
+         return STAT_ID_AIM;
+      }
+      
+      return;
+   }
+   
+   GetSkillNum()
+   {
+      return viSkill_Num;
+   }
+
+   GetAbility(who=$)
+   {
+      return Send(who,@GetSkillAbility,#skill_num=viSkill_num);
+   }
+
+   GetPrerequisites()
+   {
+      return plPrerequisites;
+   }
+
+   InitialAbility(who=$)
+   "This is the ability level that the target player starts at."
+   {
+      local iRequisiteStat;
+
+      iRequisiteStat = Send(self,@GetRequisiteStat,#who=who);
+
+      return bound(random(iRequisiteStat/2,iRequisiteStat)/2,1,25);
+   }
+
+   GetMeditateRatio()
+   {
+      return piMeditate_ratio;
+   }
+
+   SetMeditateRatio(points=0)
+   {
+      if points > 0
+      {
+         piMeditate_ratio = points;
+      }
+
+      return;
+   }
+
+   ResetMeditateRatio()
+   {
+      piMeditate_ratio = viMeditate_ratio;
+      return;
+   }
+
+   CanPayCosts(who=$,oTarget=$)
+   "If a skill requires a special cost or requirement of some sort, that"
+   "cost goes here.  Example: picking locks may require thieves tools."
+   {
+      local oOwner, i, oSpell;
+
+      oSpell = Send(SYS,@FindSpellByNum,#num=SID_FORGET);
+      if Send(oSpell,@HasForgetEnchantment,#who=who,#what=self)
+      {
+         return FALSE;
+      }
+
+      if not Send(who,@HasVigor,#amount=viSkillExertion) and vbCheck_Exertion = TRUE
+      {
+         Send(who,@MsgSendUser,#message_rsc=skill_too_tired,#parm1=vrName);
+
+         return FALSE;
+      }
+
+      oOwner = Send(who,@GetOwner);
+
+      if oTarget <> $ AND oOwner <> Send(oTarget,@GetOwner)
+      {
+         Send(who,@MsgSendUser,#message_rsc=skill_out_of_range, 
+              #parm1=Send(oTarget,@GetCapDef),#parm2=Send(oTarget,@GetName));
+
+         return FALSE;
+      }
+
+      // Used skill flips atrophy flag
+      Send(who,@FlipSkillAtrophyFlag,#SKID=viSkill_num);
+
+      return TRUE;
+   }
+
+   SuccessChance(who=$,modifier=0)
+   "For strokes, this is always true, because stroke success is figured in"
+   "other procedures of player kod."
+   "Modifier indicates the plusses (or minuses, if negative) to apply to the chance"
+   {
+      local iRequisiteStat,iAbility,num;
+
+      iRequisiteStat = Send(self,@GetRequisiteStat,#who=who);
+      iAbility = Send(who,@GetSkillAbility,#skill_num=viSkill_num);
+      num = ((100-iRequisiteStat)*iAbility/100) + iRequisiteStat;
+      num = num + modifier;
+
+      if random(1,100) > num
+      {
+         return FALSE;
+      }
+
+      return TRUE;
+   }
+
+   SkillFailed(who=$)
+   "A potent skill could have disastrous side effects if failed."
+   {
+      Send(who,@AddExertion,#amount=(1000*viSkillExertion)/2);
+      Send(who,@MsgSendUser,#message_rsc=vrfailed,#parm1=vrName);
+
+      return;
+   }
+
+   PayCosts(who=$,modifier=0)
+   "Some skills may require certain stats to be depleted."
+   "return TRUE if they were successfully depleted."
+   {
+      if NOT Send(self,@SuccessChance,#who=who,#modifier=modifier)
+      {
+         Send(self,@SkillFailed,#who=who);
+
+         return FALSE;
+      }
+
+      Send(who,@AddExertion,#amount=1000*viSkillExertion);
+
+      return TRUE;
+   }
+
+   DoAnimation(who=$)
+   "This is put in so eventually, Chris can put in individual animations for"
+   "each skill."
+   {
+      return;
+   }
+
+   DoSkill(who = $, oTarget = $)
+   "Note: Strokes do not end up calling this routine!"
+   "Anything that must be done by all strokes must be put elsewhere!"
+   {
+      // Do animation.
+      Send(self,@DoAnimation,#who=who);
+
+      // Check for advancement conditions.
+      Send(self,@ImproveAbility,#who=who,#target=oTarget);  
+
+      return TRUE;
+   }
+
+   GetRequisiteStat(who=$)
+   "Varies from skill to skill and spell to spell."
+   {
+      return Send(who,@GetAgility);
+   }
+
+   ImproveAbility(who=$,target=$,bonus=0,miss=FALSE)
+   "Ours (practice): every use is one roll to improve by 1%, at the skill's starting chance "
+   "(GetPracticeChance) plus 1/(PRACTICE_RAMP x viPractice_slowness) of it for every use since "
+   "the skill last "
+   "improved (the player keeps the count: Player.GetSkillPractice), so a long run without a "
+   "gain is ever more likely to end, and two gains in a row can happen. A miss (a swing that "
+   "didn't hit) rolls at half the chance and counts as half a use. It replaced the 75-swing "
+   "gate, ImproveOnce and GetSecondaryChance on 2026-10-18."
+   {
+      local iAbility, iChance, iPractice, oOwner;
+
+      // Monsters can't improve
+      if NOT IsClass(who,&Player)
+      {
+         return FALSE;
+      }
+
+      // players can't advance on anything they can choose to
+      //  generate: revenants and illusions
+      if target <> $ AND NOT Send(target,@CanPlayerAdvanceOnMe)
+      {
+         return FALSE;
+      }
+
+      if NOT Send(who,@HasSkill,#num=viSkill_num)
+      {
+         return FALSE;
+      }
+
+      // Can advance in real death arenas
+      oOwner = Send(who,@GetOwner);
+      if oOwner <> $
+      {
+         if Send(oOwner,@CheckRoomFlag,#flag=ROOM_SAFE_DEATH)
+            AND NOT Send(oOwner,@ArenaRealDeath)
+         {
+            return FALSE;
+         }
+      }
+
+      iAbility = Send(who,@GetSkillAbility,#skill_num=viSkill_num);
+      if iAbility >= 99 OR iAbility < 1
+      {
+         return FALSE;
+      }
+
+      iChance = Send(self,@GetPracticeChance,#who=who,#target=target,#ability=iAbility);
+      if iChance <= 0
+      {
+         return FALSE;
+      }
+
+      // Practice: counted in half uses (a miss is one)
+      iPractice = Send(who,@GetSkillPractice,#num=viSkill_num);
+      iChance = iChance + (iChance * iPractice) / (2 * PRACTICE_RAMP * viPractice_slowness);
+
+      // Rooms that help or hinder learning (ROOM_HARD_LEARN, a botting spot's third)
+      if oOwner <> $
+      {
+         iChance = Send(oOwner,@ModifyChanceToImprove,#who=who,#oSpellSkill=self,
+                        #chance=iChance);
+      }
+
+      // For times when it's simply impossible to improve.
+      if iChance = CANNOT_IMPROVE
+      {
+         return FALSE;
+      }
+
+      iChance = Bound(iChance,1,PRACTICE_MAX_CHANCE / viPractice_slowness);
+      if miss
+      {
+         iChance = iChance / 2;
+      }
+
+      if Random(1,10000) <= iChance
+      {
+         Send(who,@SetSkillPractice,#num=viSkill_num,#halves=0);
+         Send(who,@ChangeSkillAbility,#skill_num=viSkill_num,#amount=1,#report=TRUE);
+         Post(who,@DrawOffense);
+         Post(who,@DrawDefense);
+
+         return TRUE;
+      }
+
+      if miss
+      {
+         Send(who,@SetSkillPractice,#num=viSkill_num,#halves=iPractice + 1);
+      }
+      else
+      {
+         Send(who,@SetSkillPractice,#num=viSkill_num,#halves=iPractice + 2);
+      }
+
+      return FALSE;
+   }
+
+   GetPracticeChance(who=$,target=$,ability=0)
+   "Ours (practice): the chance of a gain on a use, in hundredths of a percent, before practice: "
+   "the pace (GetInitialChance: viChance_to_Increase, Intellect, the faction bonus) times "
+   "(1 - ability/110) squared, halved above twice the requisite stat (the soft cap), times the "
+   "foe (its level against 10 + ability/2), times the learn points' penalty, times the "
+   "settings' rate. 0 when the skill can't be learned this way (Second Wind's tokens)."
+   {
+      local iChance, iInitial, iStat, iFoe, iTarget, iLearn, iLP;
+
+      iInitial = Send(self,@GetInitialChance,#who=who);
+      if iInitial <= 0
+      {
+         return 0;
+      }
+
+      iChance = (iInitial * PRACTICE_PACE_NUM) / (PRACTICE_PACE_DEN * viPractice_slowness);
+
+      // Slower the more we know
+      iChance = (iChance * (110 - ability) * (110 - ability)) / 12100;
+
+      // The soft cap: past twice the requisite stat, half as fast
+      iStat = Send(self,@GetRequisiteStat,#who=who);
+      if ability > ((2 * iStat) - 1)
+      {
+         iChance = iChance / 2;
+      }
+
+      // The foe: a monster about our level (10 + half our ability) is even, tougher ones teach
+      // more, trivial ones less
+      iFoe = PRACTICE_FOE_LEVEL;
+      if target <> $ AND IsClass(target,&Monster)
+      {
+         iFoe = Bound(Send(target,@GetLevel),1,150);
+      }
+      iTarget = 10 + (ability / 2);
+      iChance = (iChance * Bound((iFoe * 1000) / iTarget,PRACTICE_FOE_MIN,PRACTICE_FOE_MAX))
+                / 1000;
+
+      // The penalty for generalization (System's learn points by the highest level known in
+      // weaponcraft and each school of magic)
+      iLP = Send(who,@GetTotalLearnPoints,#except=SKS_FENCING);
+      iLearn = Bound(1000 - (iLP * PRACTICE_LP_COST),PRACTICE_LP_FLOOR,1000);
+      iChance = (iChance * iLearn) / 1000;
+
+      // The global rate (Settings, percent)
+      iChance = (iChance * Send(SETTINGS_OBJECT,@GetSkillPracticeRate)) / 100;
+
+      return Bound(iChance,1,$);
+   }
+
+   GetInitialChance(who=$)
+   {
+      local iBonus, iFaction, iFinal;
+
+      // Give up to a 50// bonus to the initial chance to learn for high intellect.
+      iBonus = (viChance_to_increase * Send(who,@GetIntellect)) / 100;
+
+      iBonus = iBonus + Send(Send(SYS,@GetParliament),@GetFactionLearnBonus,
+                             #who=who,#theskill=self);
+
+      iFinal = (viChance_to_increase + iBonus);
+
+      return iFinal;
+   }
+
+   GetLevel()
+   {
+      return viSkill_level;
+   }
+
+   GetIntro()
+   {
+      return vrSkill_intro;
+   }
+
+   SendAnimation()
+   "Send animation for enchantment icon--default is to cycle through all groups"
+   {
+      if viAnimationSpeed <> 0
+      {
+         AddPacket(1,ANIMATE_CYCLE, 4,viAnimationSpeed, 2,viAnimation_start,
+                   2,viAnimation_end);
+      }
+      else
+      {
+         AddPacket(1,ANIMATE_NONE, 2,viAnimation_start);
+      }
+
+      return;
+   }
+
+   SendLookAnimation()
+   "Send animation for enchantment icon--default is to cycle through all groups"
+   {
+      if viAnimationSpeed <> 0
+      {
+         AddPacket(1,ANIMATE_CYCLE, 4,viAnimationSpeed, 2,viIcon_Animation_start,
+                   2,viIcon_Animation_end);
+      }
+      else
+      {
+         AddPacket(1,ANIMATE_NONE, 2,viIcon_Animation_start);
+      }
+
+      return;
+   }
+
+   IsRangedAttack()
+   {
+      return FALSE;
+   }
+
+   GiveAdvice()
+   {
+      return TRUE;
+   }
+   
+   IsAccessible()
+   {
+      return TRUE;
+   }
+
+   IsAreaEffect()
+   {
+      return vbIsAreaEffect;
+   }
+
+end
+////////////////////////////////////////////////////////////////////////////////

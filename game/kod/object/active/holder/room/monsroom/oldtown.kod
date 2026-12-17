@@ -1,0 +1,52 @@
+// Meridian 59, Copyright 1994-2012 Andrew Kirmse and Chris Kirmse.
+// All rights reserved.
+//
+// This software is distributed under a license that is described in
+// the LICENSE file that accompanies it.
+//
+// Meridian is a registered trademark.
+
+
+////////////////////////////////////////////////////////////////////////////////
+OldTown is MonsterRoom
+
+// Ours (Meridian Shards, docs/adr/0011-fast-travel.md 5): the historic towns are museum tours,
+// reached by travel portal from the Cor Noth museum: sanctuaries, with no monsters (Constructed)
+// and no combat, where logging off is safe. CanHavePlayerPortal stays FALSE, so Death Rift and
+// the like still can't open into them; only the travel portals lead in.
+
+constants:
+
+   include blakston.khd
+
+resources:
+
+classvars:
+
+   viPermanent_flags = ROOM_NO_COMBAT | ROOM_SAFELOGOFF
+
+properties:
+
+messages:
+
+   Constructed()
+   {
+      plMonsters = $;
+
+      plGenerators = $;
+
+      propagate;
+   }
+
+   GetRegion()
+   {
+      return RID_HISTORIC;
+   }
+
+   SeanceCheck()
+   {
+      return FALSE;
+   }
+
+end
+////////////////////////////////////////////////////////////////////////////////

@@ -1,0 +1,16 @@
+room_name_kocbank = de "Der hungrige Geldspeicher"
+kocbank_locked1 = de "~wDie Wache kläfft, \"Was glaubst Du, wohin Du gehst?\""
+kocbank_locked2 = de \
+   "~wHuital ko'Nosak sagt, \"Kunden ist der Zutritt zu unseren Gewölben nicht "
+   "erlaubt. Aus Sicherheitsgründen, Du verstehst.\""
+kocbank_sign_name = de "Bank & Lager auf Ko'catan"
+
+room_name_kocbank = pt "Os Cofres Famintos"
+kocbank_locked1 = pt "~kA sentinela diz, \"Para onde você pensa que está indo?\""
+kocbank_locked2 = pt "~kHuital ko'Nosak diz, \"Nossos clientes não têm permissão para entrar nas "
+"bancadas. Segurança, você entende.\""
+kocbank_sign_name = pt "Os Cofres e Banco de Ko'catan"
+"mas quaisquer depósitos feitos aqui não serão acessíveis a partir do continente. "
+"Depósitos feitos em cofres ou bancos do continente também serão inacessíveis a partir de Ko'catan. "
+"Lançar o feitiço de Conveyance em itens de Ko'catan ou da ilha os enviará para esses cofres. "
+"Lançar o feitiço da Caverna dos Orcs enviará itens para o continente (cofres de Barloque e Jasper)."

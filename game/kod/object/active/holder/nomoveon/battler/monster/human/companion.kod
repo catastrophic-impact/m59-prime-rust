@@ -1,0 +1,1853 @@
+// Ours (Meridian Shards, docs/adr/0010-followers.md): a companion, one per character, given by a
+// faction leader. It looks like a player (Human), fights beside its owner as a
+// minion does (SetMaster, Player.CommandMinionAttack), carries a pack its owner fills and
+// empties through the vault windows, and is never lost: dead, it leaves a corpse and goes to
+// limbo; with its owner logged off it waits in limbo; dismissed, it waits at its leader's hall.
+//
+// CompanionBook (util/companionbook.kod) runs its life: getting one, placing it beside its
+// owner, scaling it to them, the bond, death and revival, dismissing it. This class is the
+// monster itself: how it fights, what it shows whom, its pack and its looks.
+//
+// Each fights with its weapon and its school's spells (CompanionKinds.GetSpellBook), from
+// Monster's spell book (plSpellBook), in reach as well as from afar: the Duke's Qor acids, the
+// Princess's Faren fire or ice (whichever its target resists less). Every few seconds it also
+// looks after its owner (SupportTimer, CompanionKinds.GetSupport): enchantments on them every
+// half hour, a holy or unholy edge on their weapon, heals; a dome or reflections of itself while
+// fighting; Jala's songs while calm (IsCalm), stopped the moment a fight starts (MarkFight).
+
+////////////////////////////////////////////////////////////////////////////////
+Companion is Human
+
+constants:
+
+   include blakston.khd
+   include protocol.khd
+
+   // Ours (2026-10-18 play test): within this of its master (sixty-fourths of a square), standing
+   // still, it strolls a quarter as often as other followers (MoveToMaster)
+   COMPANION_NEAR = 80
+   // Prime: how long an elementalist companion's Touch of Flame burns, seconds
+   COMPANION_TOUCH_SECONDS = 60
+   // A master moving faster than walking (user.kod USER_WALKING_SPEED) is running: so does it,
+   // as fast as them, up to this (squares per 10 seconds)
+   COMPANION_MASTER_WALKS = 25
+   COMPANION_RUN_MAX = 60
+
+   // Human's (constants aren't inherited)
+   HUMAN_TRANSLATION_LEGS_MASK = 0xff
+   HUMAN_TRANSLATION_LEGS_MUL = 1
+   HUMAN_TRANSLATION_BODY_MASK = 0xff00
+   HUMAN_TRANSLATION_BODY_MUL = 0x100
+   HUMAN_TRANSLATION2_HAIR_MASK = 0xff
+   HUMAN_TRANSLATION2_HAIR_MUL = 1
+
+   // Most things its pack holds
+   COMPANION_PACK_MAX = 100
+
+resources:
+
+   companion_name_rsc = "companion"
+   // Prime: Touch of Flame, as a player's: the cast sound and the thump of a touch that lands
+   companion_touch_cast_wav = fflame.ogg
+   companion_touch_hit_wav = patk.ogg
+   companion_desc_rsc = "%s, a %s sworn to %q."
+   companion_alone_desc_rsc = "%s, a %s."
+   companion_dead_name_rsc = "fallen companion"
+
+   companion_pack_empty = "%s carries nothing for you."
+   companion_pack_full = "%s can't carry %s%s."
+   companion_pack_cant = "%s won't carry %s%s."
+   companion_pack_too_many = "%s can't carry any more things."
+   companion_not_yours = "%s takes orders only from %q."
+   companion_owner_full = "You can't carry %s%s."
+   companion_buffs = "%s calls down %s's favour on you."
+   companion_weapon = "%s lays %s's power on your %s."
+
+classvars:
+
+   vrName = companion_name_rsc
+   vrDesc = companion_desc_rsc
+   vrDead_name = companion_dead_name_rsc
+
+   viIndefinite = ARTICLE_NONE
+   viDefinite = ARTICLE_NONE
+
+   viTreasure_type = TID_NONE
+   viSpeed = SPEED_FASTER
+   viAttack_type = ATCK_WEAP_SLASH
+   viAttributes = 0
+   viDefault_behavior = 0
+   viVisionDistance = 12
+   viChanceFemale = 50
+   viCashMin = 0
+   viCashMax = 0
+
+properties:
+
+   // Its owner, kept while the minion link (poMaster) is cleared
+   poSworn = $
+   piKind = 1
+   piCompState = COMP_ACTIVE
+   piStance = COMP_FOLLOW
+   // GetTime when a recovering companion may be fetched
+   piReadyAt = 0
+   prName = $
+   // Its two cosmetic colours, as positions in its kind's palette
+   piColour1 = 0
+   piColour2 = 1
+   piGearTier = 0
+   // Only its book may delete it (CompanionBook.Forget): anything else parks it
+   pbDeleteOk = FALSE
+   // Prime: a companion bot (PrimeBots): temporary, no bond, vault, hall or corpse
+   pbBot = FALSE
+
+   // Its chance to cast in a fight (percent); how it supports its owner ([ [spell, mana, mode],
+   // ... ], CompanionKinds.GetSupport) and the timer that does it
+   piCastChance = 0
+   // Prime: a class companion's abilities, [ is skill, number, percent, class level ] (PrimeCompanions.CompProfile)
+   plProfile = $
+   // Prime: GetTime() until an elementalist companion's Touch of Flame burns (its blows are fire)
+   piTouchUntil = 0
+   plSupport = $
+   ptSupport = $
+   // GetTime when its enchantments on its owner, its next heal and its next reflection are due;
+   // the weapon it last enchanted (or found it couldn't); GetTime of its last blow, or one at it
+   piNextBuff = 0
+   piNextHeal = 0
+   piNextReflect = 0
+   poEnchanted = $
+   piLastFight = 0
+   // GetTime before which it can't cast again (COMPANION_CAST_SECONDS)
+   piNextCast = 0
+
+messages:
+
+   Constructor(kind = 1,owner = $)
+   {
+      piKind = kind;
+      poSworn = owner;
+
+      propagate;
+   }
+
+   Constructed()
+   {
+      pbDontDispose = TRUE;
+      Send(self,@PickName);
+
+      propagate;
+   }
+
+   ////////////////////////////////////////////////////////////// looks
+
+   SetGender()
+   "Human's, but its face comes from the parts players choose from (system.kod), so our "
+   "client's look editor can show and change it."
+   {
+      if Random(1,100) <= viChanceFemale
+      {
+         Send(self,@ApplyGender,#gender=GENDER_FEMALE);
+      }
+      else
+      {
+         Send(self,@ApplyGender,#gender=GENDER_MALE);
+      }
+
+      return;
+   }
+
+   ApplyGender(gender = GENDER_MALE)
+   {
+      viGender = gender;
+      if gender = GENDER_FEMALE
+      {
+         vrIcon = human_female_icon_rsc;
+         prLegs = human_legs_b_rsc;
+         prRight_arm = human_rightarm_b_rsc;
+         prLeft_arm = human_leftarm_b_rsc;
+         vrDead_Icon = human_dead_female_icona_rsc;
+         vrDead_Legs = human_dead_female_iconb_rsc;
+         vrSound_death = human_female_sound_death;
+         // Prime: not the faction troop's "aware" shout every Human has (trps1awr.ogg), played whenever it starts a chase
+         vrSound_aware = $;
+      }
+      else
+      {
+         vrIcon = human_male_icon_rsc;
+         prLegs = human_legs_a_rsc;
+         prRight_arm = human_rightarm_a_rsc;
+         prLeft_arm = human_leftarm_a_rsc;
+         vrDead_Icon = human_dead_male_icona_rsc;
+         vrDead_Legs = human_dead_male_iconb_rsc;
+         vrSound_death = human_male_sound_death;
+         vrSound_aware = $;
+      }
+
+      prHead = First(Send(SYS,@GetAllowedHeadIcons,#iGender=gender));
+
+      return;
+   }
+
+   SetHair()
+   {
+      local lHair, lColours, lBeards;
+
+      lHair = Send(SYS,@GetAllowedHairIcons,#iGender=viGender);
+      prToupee = Nth(lHair,Random(1,Length(lHair)));
+      lColours = Send(SYS,@GetHairTranslations);
+      piBody_translations2 &= ~HUMAN_TRANSLATION2_HAIR_MASK;
+      piBody_translations2 |= Nth(lColours,Random(1,Length(lColours)))
+                              * HUMAN_TRANSLATION2_HAIR_MUL;
+
+      prBeard = $;
+      lBeards = Send(SYS,@GetAllowedBeardIcons,#iGender=viGender);
+      if lBeards <> $ AND Random(1,100) <= 30
+      {
+         prBeard = Nth(lBeards,Random(1,Length(lBeards)));
+      }
+
+      return;
+   }
+
+   SetFace()
+   {
+      local l;
+
+      l = Send(SYS,@GetAllowedEyeIcons,#iGender=viGender);
+      prEyes = Nth(l,Random(1,Length(l)));
+      l = Send(SYS,@GetAllowedNoseIcons,#iGender=viGender);
+      prNose = Nth(l,Random(1,Length(l)));
+      l = Send(SYS,@GetAllowedMouthIcons,#iGender=viGender);
+      prMouth = Nth(l,Random(1,Length(l)));
+
+      return;
+   }
+
+   SetClothes()
+   {
+      local lPalette;
+
+      lPalette = Send(Send(SYS,@GetCompanionBook),@GetPalette,#kind=piKind);
+      Send(self,@SetDefaultClothes,#shirt_color=Nth(lPalette,piColour1+1));
+      Send(self,@SetTroopLegs,#translation=Nth(lPalette,piColour2+1));
+
+      return;
+   }
+
+   // Its gear comes from its bond tier (SetTier), not Human's random kit
+   SetShield()
+   {
+      return;
+   }
+
+   SetEquipment()
+   {
+      return;
+   }
+
+   SetTier(tier = 1,force = FALSE)
+   "Wears its kind's kit for a bond tier, in place of what it wore: the tier's weapon and "
+   "headgear, its school's disciple robe in its first colour, and its faction's herald shield."
+   {
+      local i, lOld, oBook, oShield, iSchool, lHerald;
+
+      if tier = piGearTier AND NOT force
+      {
+         return;
+      }
+
+      piGearTier = tier;
+      lOld = plUsing;
+      foreach i in lOld
+      {
+         Send(i,@Delete);
+      }
+
+      oBook = Send(SYS,@GetCompanionBook);
+      iSchool = Send(oBook,@GetSchool,#kind=piKind);
+      foreach i in Send(oBook,@GetGear,#kind=piKind,#tier=tier)
+      {
+         // (A wizard's hat is its school's)
+         Send(self,@AddEquipmentObject,#what=Create(i,#school=iSchool));
+      }
+
+      // Prime: the warrior companion's armour and shield are in its gear (CompanionKinds.GetGear)
+      if piKind < COMPANION_WARRIOR
+      {
+         Send(self,@AddEquipmentObject,
+              #what=Create(&DiscipleRobe,#school=iSchool,
+                           #color=Nth(Send(oBook,@GetPalette,#kind=piKind),piColour1 + 1)));
+
+         lHerald = Send(oBook,@GetHeraldColours,#kind=piKind);
+         oShield = Create(&GuildShield,#color1=First(lHerald),#color2=Nth(lHerald,2));
+         Send(oShield,@ChangeGuildInsignia,#insignia=Send(oBook,@GetInsignia,#kind=piKind));
+         Send(self,@AddEquipmentObject,#what=oShield);
+      }
+
+      piAttackRange = Send(self,@GetAttackRange);
+      if poOwner <> $
+      {
+         Send(poOwner,@SomethingChanged,#what=self);
+      }
+
+      return;
+   }
+
+   SetLooks(gender = GENDER_MALE,hair = $,eyes = $,nose = $,mouth = $,beard = $,
+            hair_colour = 0,skin = 1,colour1 = 0,colour2 = 1)
+   "A look its owner chose (CompanionBook.Look checked every part). Gear is worn again so "
+   "armour picks the gender's art."
+   {
+      Send(self,@ApplyGender,#gender=gender);
+      prToupee = hair;
+      prEyes = eyes;
+      prNose = nose;
+      prMouth = mouth;
+      prBeard = beard;
+      piColour1 = colour1;
+      piColour2 = colour2;
+      Send(self,@SetHairTranslation,#translation=hair_colour);
+      // SetSkinColor dresses it again in its default clothes, with the new skin
+      Send(self,@SetSkinColor,#color=skin);
+      Send(self,@SetClothes);
+
+      Send(self,@SetTier,#tier=piGearTier,#force=TRUE);
+
+      return;
+   }
+
+   GetLookParts()
+   "[ gender, head, hair, eyes, nose, mouth, beard, hair colour, skin, colour 1, colour 2 ]"
+   {
+      return [ viGender, prHead, prToupee, prEyes, prNose, prMouth, prBeard,
+               Send(self,@GetHairColor), Send(self,@GetSkinColor), piColour1, piColour2 ];
+   }
+
+   ////////////////////////////////////////////////////////////// who it is
+
+   PickName()
+   {
+      local lNames;
+
+      lNames = Send(Send(SYS,@GetCompanionBook),@GetNames,#kind=piKind,#gender=viGender);
+      prName = Nth(lNames,Random(1,Length(lNames)));
+
+      return;
+   }
+
+   GetName()
+   {
+      return prName;
+   }
+
+   GetTrueName()
+   {
+      return prName;
+   }
+
+   GetApparentName()
+   {
+      return prName;
+   }
+
+   IsNamedMob()
+   {
+      return TRUE;
+   }
+
+   ShowDesc()
+   {
+      local rKind;
+
+      rKind = Send(Send(SYS,@GetCompanionBook),@GetKindName,#kind=piKind);
+      if poSworn = $
+      {
+         AddPacket(4,companion_alone_desc_rsc, 4,prName, 4,rKind);
+
+         return;
+      }
+
+      AddPacket(4,companion_desc_rsc, 4,prName, 4,rKind,
+                STRING_RESOURCE,Send(poSworn,@GetTrueName));
+
+      return;
+   }
+
+   IsCompanion()
+   {
+      return TRUE;
+   }
+
+   GetFaction()
+   "Its leader's faction (neutral for a retired school's, CompanionBook.OwnerLoggedOn)."
+   {
+      local iFaction;
+
+      iFaction = Send(Send(SYS,@GetCompanionBook),@GetKindFaction,#kind=piKind);
+      if iFaction = $
+      {
+         return FACTION_NEUTRAL;
+      }
+
+      return iFaction;
+   }
+
+   GetSworn()
+   {
+      return poSworn;
+   }
+
+   GetKind()
+   {
+      return piKind;
+   }
+
+   GetCompanionState()
+   {
+      return piCompState;
+   }
+
+   SetCompanionState(state = COMP_ACTIVE)
+   {
+      piCompState = state;
+      if state <> COMP_ACTIVE
+      {
+         Send(self,@StopSupport);
+      }
+
+      Send(self,@ResetBehaviorFlags);
+      if poOwner <> $
+      {
+         Send(poOwner,@SomethingChanged,#what=self);
+      }
+
+      return;
+   }
+
+   GetStance()
+   {
+      return piStance;
+   }
+
+   SetStance(stance = COMP_FOLLOW)
+   {
+      piStance = stance;
+      if stance = COMP_PASSIVE
+      {
+         Send(self,@StopSupport);
+      }
+
+      Send(self,@ResetBehaviorFlags);
+      if poOwner <> $
+      {
+         // Drops what it was fighting, and moves (or stays) as the stance says
+         Send(self,@EnterStateWait);
+      }
+
+      return;
+   }
+
+   GetReadyAt()
+   {
+      return piReadyAt;
+   }
+
+   SetReadyAt(when = 0)
+   {
+      piReadyAt = when;
+
+      return;
+   }
+
+   GetGearTier()
+   {
+      return piGearTier;
+   }
+
+   IsBot()
+   {
+      return pbBot;
+   }
+
+   SetBot()
+   {
+      pbBot = TRUE;
+
+      return;
+   }
+
+   AllowDelete()
+   {
+      pbDeleteOk = TRUE;
+
+      return;
+   }
+
+   Delete()
+   {
+      // A room being rebuilt, or anything else, would take its pack with it: only its book
+      // deletes it. Otherwise it steps out to limbo and its book puts it back.
+      if NOT pbDeleteOk
+      {
+         Send(self,@EnterStateLimbo);
+         Send(self,@NewOwner,#what=$);
+         Post(Send(SYS,@GetCompanionBook),@Replace,#comp=self);
+
+         return;
+      }
+
+      Send(self,@StopSupport);
+      if ptSupport <> $
+      {
+         DeleteTimer(ptSupport);
+         ptSupport = $;
+      }
+
+      propagate;
+   }
+
+   NewOwner(what = $)
+   "Leaving a room, its songs, dome and reflections end there."
+   {
+      if poOwner <> $ AND what <> poOwner
+      {
+         Send(self,@StopSupport);
+      }
+
+      propagate;
+   }
+
+   DestroyDisposable()
+   {
+      return;
+   }
+
+   CanMorphTo()
+   {
+      return FALSE;
+   }
+
+   ////////////////////////////////////////////////////////////// fighting
+
+   CanPlayerAdvanceOnMe()
+   "Killing it teaches nothing: it can be revived for free."
+   {
+      return FALSE;
+   }
+
+   CanMonsterFight(who = $)
+   {
+      if piCompState <> COMP_ACTIVE
+      {
+         return FALSE;
+      }
+
+      propagate;
+   }
+
+   MsgSendUser(message_rsc = $)
+   "Spells cast on it (a heal) tell their target: it has nobody to tell."
+   {
+      return;
+   }
+
+   CheckPlayerFlag(flag = 0)
+   "Monsters ask a target's player flags (newbie safety): ours are its owner's."
+   {
+      if poSworn = $
+      {
+         return FALSE;
+      }
+
+      return Send(poSworn,@CheckPlayerFlag,#flag=flag);
+   }
+
+   GotoMaster()
+   "Its book places it beside its owner (CompanionBook.OwnerMoved), never a raw NewHold."
+   {
+      return;
+   }
+
+   SetBehaviorFlag(flag = 0,value = TRUE)
+   {
+      // Minion upkeep (Battler.MinionControlCheck) keeps telling minions to follow
+      if flag = AI_MOVE_FOLLOW_MASTER AND value
+         AND (piStance = COMP_STAY OR piCompState <> COMP_ACTIVE)
+      {
+         return;
+      }
+
+      propagate;
+   }
+
+   TweakBehavior()
+   {
+      if piCompState <> COMP_ACTIVE
+      {
+         piBehavior = AI_NPC | AI_NOMOVE | AI_NOFIGHT;
+
+         return;
+      }
+
+      if piStance = COMP_STAY
+      {
+         piBehavior |= AI_NOMOVE;
+         piBehavior &= ~AI_MOVE_FOLLOW_MASTER;
+      }
+
+      if piStance = COMP_PASSIVE
+      {
+         piBehavior |= AI_NOFIGHT;
+      }
+
+      propagate;
+   }
+
+   OrderAttack(target = $)
+   "Prime: its owner's Attack button. It goes for the target unless it is passive or staying (or not in the game). TRUE if it did."
+   {
+      if poOwner = $ OR target = $ OR piCompState <> COMP_ACTIVE
+         OR piStance = COMP_PASSIVE OR piStance = COMP_STAY
+      {
+         return FALSE;
+      }
+
+      if poTarget <> target
+      {
+         Send(self,@MarkFight);
+         Send(self,@SetBehaviorFlag,#flag=AI_MOVE_FOLLOW_MASTER,#value=FALSE);
+         Send(self,@TargetSwitch,#what=target,#iHatred=100);
+         Send(self,@EnterStateChase,#target=target,#actnow=TRUE);
+      }
+
+      return TRUE;
+   }
+
+   TakesMinionCommand(defend = FALSE)
+   "Whether its owner's attack (Player.CommandMinionAttack) sends it in; defending is when "
+   "something hurts its owner."
+   {
+      if piCompState <> COMP_ACTIVE OR piStance = COMP_PASSIVE
+      {
+         return FALSE;
+      }
+
+      if piStance = COMP_FOLLOW OR defend
+      {
+         Send(self,@MarkFight);
+
+         return TRUE;
+      }
+
+      return FALSE;
+   }
+
+   ////////////////////////////////////////////////////////////// casting
+
+   ApplyCaster(tier = 1,health = 50)
+   "Its spell book, support, chance to cast, spell power and mana for a bond tier and its "
+   "owner's base health (CompanionBook.Rescale): spells come as its owner grows. It keeps the "
+   "share of its mana it had."
+   {
+      local oBook, lNumbers, iMax;
+
+      oBook = Send(SYS,@GetCompanionBook);
+      plSpellBook = Send(oBook,@GetSpellBook,#kind=piKind,#health=health);
+      plSupport = Send(oBook,@GetSupport,#kind=piKind,#health=health);
+      lNumbers = Send(oBook,@GetCasterNumbers,#kind=piKind,#tier=tier,#health=health);
+      piCastChance = First(lNumbers);
+      piSpellPower = Nth(lNumbers,2);
+      iMax = Nth(lNumbers,3);
+      if piMax_Mana > 0
+      {
+         piMana = piMana * iMax / piMax_Mana;
+      }
+      else
+      {
+         piMana = iMax;
+      }
+
+      piMax_Mana = iMax;
+      piMana = Bound(piMana,0,iMax);
+      Send(self,@NewMana);
+
+      if plSupport <> $ AND ptSupport = $
+      {
+         ptSupport = CreateTimer(self,@SupportTimer,COMPANION_SUPPORT_MS);
+      }
+
+      return;
+   }
+
+   HasSpell(num = 0)
+   "Reflection asks its master (Reflection.Constructor): it lends its reflections none."
+   {
+      return FALSE;
+   }
+
+   CastAt(sid = 0,mana = 0,target = $)
+   "One of its spells on a target, as Monster.MonsterCastSpell casts: its mana, the spell's "
+   "own checks and the room's. Returns whether it cast. Prime: a class companion casts with the "
+   "percent it has in the spell and pays the spell's own mana cost, as a player does (Mana Focus stays free)."
+   {
+      local oSpell, lTargets, iPower, iCost;
+
+      if poOwner = $ OR target = $ OR GetTime() < piNextCast
+      {
+         return FALSE;
+      }
+
+      oSpell = Send(SYS,@FindSpellByNum,#num=sid);
+      if oSpell = $
+      {
+         return FALSE;
+      }
+
+      iPower = piSpellPower;
+      iCost = mana;
+      if plProfile <> $
+      {
+         iPower = Bound(Send(self,@AbilityPct,#bSkill=FALSE,#num=sid),1,99);
+         if mana > 0
+         {
+            iCost = Send(oSpell,@GetManaCost,#who=self,#iSpellPower=iPower);
+         }
+      }
+
+      if piMana < iCost
+      {
+         return FALSE;
+      }
+
+      lTargets = Send(oSpell,@GetTargets,#who=self,#lTargets=[target]);
+      if NOT Send(oSpell,@CanPayMonsterCosts,#who=self,#lTargets=lTargets,
+                  #iSpellPower=iPower)
+         OR NOT Send(poOwner,@ReqSpellCast,#who=self,#oSpell=oSpell,#lItems=lTargets)
+      {
+         return FALSE;
+      }
+
+      piMana = piMana - iCost;
+      piNextCast = GetTime() + COMPANION_CAST_SECONDS;
+      Send(self,@NewMana);
+      Send(self,@MonsterCastAnimation,#iSpellNum=sid);
+      Send(oSpell,@CastSpell,#who=self,#lTargets=lTargets,#iSpellPower=iPower);
+
+      return TRUE;
+   }
+
+   GetSpellType(what = $)
+   {
+      // Prime: a lit Touch of Flame makes its blows fire
+      if piTouchUntil > GetTime()
+      {
+         return ATCK_SPELL_FIRE;
+      }
+
+      propagate;
+   }
+
+   FlameHands()
+   "Prime: an elementalist companion that has the spell lays Touch of Flame on its hands as a player does (the real mana cost); while it burns each blow raises its hands in the cast animation."
+   {
+      local oSpell, iPower, iCost;
+
+      if piKind <> COMPANION_ELEMENTALIST OR plProfile = $ OR poOwner = $
+      {
+         return;
+      }
+
+      iPower = Send(self,@AbilityPct,#bSkill=FALSE,#num=SID_TOUCH_OF_FLAME);
+      if iPower = 0
+      {
+         return;
+      }
+
+      if piTouchUntil <= GetTime()
+      {
+         oSpell = Send(SYS,@FindSpellByNum,#num=SID_TOUCH_OF_FLAME);
+         if oSpell = $
+         {
+            return;
+         }
+
+         iCost = Send(oSpell,@GetManaCost,#who=self,#iSpellPower=iPower);
+         if piMana < iCost
+         {
+            return;
+         }
+
+         piMana = piMana - iCost;
+         piTouchUntil = GetTime() + COMPANION_TOUCH_SECONDS;
+         Send(self,@NewMana);
+         // both hands come up, with the spell's own sound and the touch's
+         Send(self,@DoCast);
+         Send(oSpell,@PlaySpellSound,#room_obj=poOwner,#what=self);
+         Send(poOwner,@SomethingWaveRoom,#what=self,#wave_rsc=companion_touch_cast_wav);
+      }
+
+      return;
+   }
+
+   MonsterAttack(what = $)
+   "Prime: while its Touch of Flame burns, a blow raises both hands (the cast animation), as a player's touch does, not a fist."
+   {
+      if piTouchUntil > GetTime()
+      {
+         Send(self,@DoCast);
+
+         return;
+      }
+
+      propagate;
+   }
+
+   ApplyKit(lSpells = $,support = $,chance = 0,maxmana = 0,lAbil = $,power = 30)
+   "Prime: a class companion's spells, support, chance to cast, mana and abilities (PrimeCompanions.CompApply). It keeps the share of its mana it had."
+   {
+      plSpellBook = lSpells;
+      plSupport = support;
+      piCastChance = chance;
+      plProfile = lAbil;
+      piSpellPower = power;
+      if piMax_Mana > 0
+      {
+         piMana = piMana * maxmana / piMax_Mana;
+      }
+      else
+      {
+         piMana = maxmana;
+      }
+
+      piMax_Mana = maxmana;
+      piMana = Bound(piMana,0,maxmana);
+      Send(self,@NewMana);
+      if plSupport <> $ AND ptSupport = $
+      {
+         ptSupport = CreateTimer(self,@SupportTimer,COMPANION_SUPPORT_MS);
+      }
+
+      return;
+   }
+
+   AbilityPct(bSkill = TRUE,num = 0)
+   "Prime: its percent in a skill or spell, 0 if it has none."
+   {
+      local i;
+
+      foreach i in plProfile
+      {
+         if First(i) = bSkill AND Nth(i,2) = num
+         {
+            return Nth(i,3);
+         }
+      }
+
+      return 0;
+   }
+
+   PickSpell(target = $)
+   "[ spell, mana ] from its book for this target, or $: Fireball turns to Ice Shard when the "
+   "target resists cold less."
+   {
+      local i, oBook, iRandom, iSpell, iMana, iTwin;
+
+      oBook = Send(SYS,@GetCompanionBook);
+      iRandom = Random(1,100);
+      iSpell = $;
+      foreach i in plSpellBook
+      {
+         if iRandom <= Nth(i,3)
+         {
+            iSpell = First(i);
+            iMana = Nth(i,2);
+
+            break;
+         }
+      }
+
+      if iSpell = $
+      {
+         return $;
+      }
+
+      iTwin = Send(oBook,@GetColdTwin,#sid=iSpell);
+      if iTwin <> $
+         AND Send(target,@ResistanceCheck,#aspell=ATCK_SPELL_COLD)
+             < Send(target,@ResistanceCheck,#aspell=ATCK_SPELL_FIRE)
+      {
+         iSpell = iTwin;
+      }
+
+      return [ iSpell, iMana ];
+   }
+
+   MonsterCastSpell()
+   "It casts at its target in reach as well as from afar (Monster's waits until the target is "
+   "out of reach), at its own chance, and only at what it may attack."
+   {
+      local lPick;
+
+      if plSpellBook = $ OR poTarget = $ OR poOwner = $
+      {
+         return FALSE;
+      }
+
+      if Random(1,100) > piCastChance
+      {
+         return FALSE;
+      }
+
+      if Send(self,@SquaredFineDistanceTo3D,#what=poTarget) > piSpellRange * piSpellRange
+         OR NOT Send(poOwner,@LineOfSight,#obj1=self,#obj2=poTarget)
+         OR NOT Send(poOwner,@ReqSomethingAttack,#what=self,#victim=poTarget,
+                     #use_weapon=self)
+         OR NOT Send(self,@AllowBattlerAttack,#victim=poTarget,#stroke_obj=self)
+      {
+         return FALSE;
+      }
+
+      lPick = Send(self,@PickSpell,#target=poTarget);
+      if lPick = $
+      {
+         return FALSE;
+      }
+
+      return Send(self,@CastAt,#sid=First(lPick),#mana=Nth(lPick,2),#target=poTarget);
+   }
+
+   TryAttack(what = $,stroke_obj = $)
+   "It tries a spell before its weapon."
+   {
+      Send(self,@MarkFight);
+      Send(self,@FlameHands);
+      // Prime: a class companion first heals, buffs or gives mana if it can (PrimeCompanions)
+      if piKind >= COMPANION_MONK AND NOT (piBehavior & AI_NOFIGHT)
+         AND Send(Send(SYS,@GetPrime),@CompBeforeAttack,#comp=self)
+      {
+         return TRUE;
+      }
+
+      if plSpellBook <> $
+         AND NOT (piBehavior & AI_NOFIGHT)
+         AND Send(self,@MonsterCanCastSpell)
+         AND Send(self,@MonsterCastSpell)
+      {
+         return TRUE;
+      }
+
+      propagate;
+   }
+
+   ////////////////////////////////////////////////////////////// Prime: for PrimeCompanions
+
+   DidDamage(what = $, amount = 0)
+   "A paladin companion's spirit weapon returns mana on each hit; a touch that lands thumps."
+   {
+      if piTouchUntil > GetTime() AND poOwner <> $ AND what <> $
+      {
+         Send(poOwner,@SomethingWaveRoom,#what=what,#wave_rsc=companion_touch_hit_wav);
+      }
+
+      if piKind = COMPANION_PALADIN
+      {
+         Send(Send(SYS,@GetPrime),@CompSpiritHit,#comp=self);
+      }
+
+      propagate;
+   }
+
+   GetMoveDebug()
+   "Prime: for the bots' movement log (PrimeBots.BotMoveLog): [ state bits, target, behaviour bits, stance, companion state ]."
+   {
+      return [ piState, poTarget, piBehavior, piStance, piCompState ];
+   }
+
+   GetSupportList()
+   {
+      return plSupport;
+   }
+
+   GetSpellRange()
+   {
+      return piSpellRange;
+   }
+
+   GetLastFight()
+   {
+      return piLastFight;
+   }
+
+   GetNextCast()
+   {
+      return piNextCast;
+   }
+
+   SetNextCast()
+   {
+      piNextCast = GetTime() + COMPANION_CAST_SECONDS;
+
+      return;
+   }
+
+   GetSpellPower()
+   {
+      return piSpellPower;
+   }
+
+   SwapWeapon(oldWeapon = $, bHammer = FALSE)
+   "The paladin changes its spirit sword for a hammer, or back."
+   {
+      if oldWeapon = $
+      {
+         return;
+      }
+
+      Send(self,@UnuseItem,#what=oldWeapon);
+      Send(oldWeapon,@Delete);
+      if bHammer
+      {
+         Send(self,@AddEquipmentObject,#what=Create(&SpiritualHammer));
+      }
+      else
+      {
+         Send(self,@AddEquipmentObject,#what=Create(&SpiritualSword));
+      }
+
+      piAttackRange = Send(self,@GetAttackRange);
+      if poOwner <> $
+      {
+         Send(poOwner,@SomethingChanged,#what=self);
+      }
+
+      return;
+   }
+
+   ////////////////////////////////////////////////////////////// supporting its owner
+
+   MarkFight()
+   "It's fighting, or being fought: its songs stop at once (they'd soothe its foes too)."
+   {
+      piLastFight = GetTime();
+      Send(self,@StopRadius,#mode=COMP_SUP_SONG);
+
+      return;
+   }
+
+   IsCalm()
+   {
+      return poTarget = $ AND GetTime() - piLastFight >= COMPANION_CALM_SECONDS;
+   }
+
+   SupportOf(mode = 0)
+   "Its support entries of a mode (COMP_SUP_*)."
+   {
+      local i, lFound;
+
+      lFound = $;
+      foreach i in plSupport
+      {
+         if Nth(i,3) = mode
+         {
+            lFound = Cons(i,lFound);
+         }
+      }
+
+      return lFound;
+   }
+
+   SupportTimer()
+   "Every COMPANION_SUPPORT_MS: a little mana back, then, with its owner beside it, what its "
+   "support does now: enchantments, their weapon and heals always; while fighting a dome and "
+   "reflections, while calm its songs."
+   {
+      ptSupport = $;
+      if plSupport = $
+      {
+         return;
+      }
+
+      ptSupport = CreateTimer(self,@SupportTimer,COMPANION_SUPPORT_MS);
+      if piMana < piMax_Mana
+      {
+         piMana = Bound(piMana + Bound(piMax_Mana * COMPANION_MANA_REGEN_PCT / 100,1,$),
+                        0,piMax_Mana);
+         Send(self,@NewMana);
+      }
+
+      if piCompState <> COMP_ACTIVE OR poOwner = $ OR poSworn = $
+         OR Send(poSworn,@GetOwner) <> poOwner
+      {
+         Send(self,@StopSupport);
+
+         return;
+      }
+
+      // Prime: the class companions heal, buff and give mana to their whole group (PrimeCompanions)
+      if piKind >= COMPANION_MONK
+      {
+         Send(Send(SYS,@GetPrime),@CompTick,#comp=self);
+
+         return;
+      }
+
+      Send(self,@SupportOwner);
+      if piStance = COMP_PASSIVE
+      {
+         return;
+      }
+
+      if Send(self,@IsCalm)
+      {
+         Send(self,@StopRadius,#mode=COMP_SUP_AURA);
+         Send(SYS,@DeletePlayerReflections,#who=self);
+         Send(self,@StartRadius,#mode=COMP_SUP_SONG);
+
+         return;
+      }
+
+      Send(self,@StartRadius,#mode=COMP_SUP_AURA);
+      Send(self,@Reflect);
+
+      return;
+   }
+
+   StopSupport()
+   "Its songs, its dome and its reflections end (it leaves, falls, waits or turns passive)."
+   {
+      Send(self,@StopRadius);
+      Send(SYS,@DeletePlayerReflections,#who=self);
+
+      return;
+   }
+
+   SupportOwner()
+   "With its owner in sight: its enchantments on them when due (COMPANION_BUFF_SECONDS), their "
+   "weapon, a heal. As anyone's buffs on others, none in a safe room unless the settings allow "
+   "it (PersonalEnchantment.CanPayCosts); a heal any time."
+   {
+      local bSafe;
+
+      if NOT Send(poOwner,@LineOfSight,#obj1=self,#obj2=poSworn)
+      {
+         return;
+      }
+
+      bSafe = (Send(poOwner,@GetPermanentFlags) & ROOM_NO_COMBAT)
+              AND NOT Send(SETTINGS_OBJECT,@CanBuffOthersInSafeZones);
+      if NOT bSafe
+      {
+         if GetTime() >= piNextBuff
+         {
+            piNextBuff = GetTime() + COMPANION_BUFF_SECONDS;
+            Send(self,@BuffOwner);
+            // The round looks at their weapon afresh
+            poEnchanted = $;
+         }
+
+         Send(self,@EdgeOwnerWeapon);
+      }
+
+      Send(self,@HealOwner);
+
+      return;
+   }
+
+   BuffOwner()
+   "Each of its enchantments its owner lacks, for COMPANION_BUFF_SECONDS, started as "
+   "PersonalEnchantment.CastSpell starts one (so it shows, and purge takes it), while its mana "
+   "lasts."
+   {
+      local i, oSpell, iFirst;
+
+      iFirst = $;
+      foreach i in Send(self,@SupportOf,#mode=COMP_SUP_ENCHANT)
+      {
+         oSpell = Send(SYS,@FindSpellByNum,#num=First(i));
+         if oSpell = $ OR piMana < Nth(i,2) OR Send(poSworn,@IsEnchanted,#what=oSpell)
+         {
+            continue;
+         }
+
+         piMana = piMana - Nth(i,2);
+         iFirst = First(i);
+         Send(poSworn,@StartEnchantment,#what=oSpell,
+              #state=Send(oSpell,@GetStateValue,#iSpellpower=piSpellPower,#who=self,
+                          #target=poSworn),
+              #time=COMPANION_BUFF_SECONDS * 1000,
+              #lastcall=Send(oSpell,@GetLastCall),#addicon=Send(oSpell,@GetAddIcon),
+              #who=self,#iSpellpower=piSpellPower);
+      }
+
+      if iFirst <> $
+      {
+         Send(self,@NewMana);
+         Send(self,@MonsterCastAnimation,#iSpellNum=iFirst);
+         Send(poSworn,@MsgSendUser,#message_rsc=companion_buffs,#parm1=prName,
+              #parm2=Send(Send(SYS,@FindSpellByNum,#num=iFirst),@GetSchoolStr));
+      }
+
+      return;
+   }
+
+   EdgeOwnerWeapon()
+   "Holy or Unholy Weapon on the weapon its owner wields, once for each weapon (the round "
+   "looks again). As holywp.kod and unholywp.kod enchant, but its own way, since those want "
+   "their caster to hold the weapon; and never over another attack spell or enchantment."
+   {
+      local lSup, oWeapon, oSpell, iType;
+
+      lSup = Send(self,@SupportOf,#mode=COMP_SUP_WEAPON);
+      if lSup = $
+      {
+         return;
+      }
+
+      lSup = First(lSup);
+      oWeapon = Send(poSworn,@GetWeapon);
+      if oWeapon = $ OR oWeapon = poEnchanted OR NOT IsClass(oWeapon,&Weapon)
+         OR piMana < Nth(lSup,2)
+      {
+         return;
+      }
+
+      oSpell = Send(SYS,@FindSpellByNum,#num=First(lSup));
+      if oSpell = $
+      {
+         return;
+      }
+
+      poEnchanted = oWeapon;
+      if Send(oWeapon,@GetAttackSpell) <> 0
+         OR Send(oWeapon,@GetAttributeData,#ItemAtt=WA_ENCHANTED) <> $
+         OR Send(oWeapon,@CheckTypeFlag,#flag=ATCK_WEAP_MAGIC) <> 0
+         OR NOT Send(oWeapon,@CanEnchant,#oSpell=oSpell)
+      {
+         return;
+      }
+
+      iType = ATCK_SPELL_HOLY;
+      if First(lSup) = SID_UNHOLY_WEAPON
+      {
+         iType = ATCK_SPELL_UNHOLY;
+      }
+
+      piMana = piMana - Nth(lSup,2);
+      Send(self,@NewMana);
+      Send(self,@MonsterCastAnimation,#iSpellNum=First(lSup));
+      Send(Send(SYS,@FindItemAttByNum,#num=WA_ATTACKSPELLTYPE),@AddToItem,#oItem=oWeapon,
+           #random_gen=FALSE,#state1=iType,
+           #timer_duration=Send(oSpell,@GetDuration,#iSpellPower=piSpellPower),
+           #state3=[self,oSpell,piSpellPower]);
+      Send(poSworn,@MsgSendUser,#message_rsc=companion_weapon,#parm1=prName,
+           #parm2=Send(oSpell,@GetSchoolStr),#parm3=Send(oWeapon,@GetName));
+
+      return;
+   }
+
+   HealOwner()
+   "Its heal on its owner below COMPANION_HEAL_OWNER_PCT, once in COMPANION_HEAL_SECONDS."
+   {
+      local lSup, iMax;
+
+      lSup = Send(self,@SupportOf,#mode=COMP_SUP_HEAL);
+      if lSup = $ OR GetTime() < piNextHeal
+      {
+         return;
+      }
+
+      lSup = First(lSup);
+      iMax = Send(poSworn,@GetMaxHealth);
+      if iMax <= 0 OR Send(poSworn,@GetHealth) * 100 / iMax >= COMPANION_HEAL_OWNER_PCT
+      {
+         return;
+      }
+
+      if Send(self,@CastAt,#sid=First(lSup),#mana=Nth(lSup,2),#target=poSworn)
+      {
+         piNextHeal = GetTime() + COMPANION_HEAL_SECONDS;
+      }
+
+      return;
+   }
+
+   IsPlaying(what = $)
+   "Whether a radius enchantment of its own (a song, its dome) is going."
+   {
+      local lState;
+
+      lState = Send(self,@GetRadiusEnchantmentState,#what=what);
+
+      return lState <> $ AND First(lState) = self;
+   }
+
+   StartRadius(mode = COMP_SUP_SONG)
+   "Its radius enchantments of a mode it isn't playing yet, by the spell's own CastSpell with "
+   "itself the caster (a monster can hold them: nomoveon.kod)."
+   {
+      local i, oSpell;
+
+      foreach i in Send(self,@SupportOf,#mode=mode)
+      {
+         oSpell = Send(SYS,@FindSpellByNum,#num=First(i));
+         if oSpell = $ OR piMana < Nth(i,2) OR Send(self,@IsPlaying,#what=oSpell)
+         {
+            continue;
+         }
+
+         piMana = piMana - Nth(i,2);
+         Send(self,@NewMana);
+         Send(self,@MonsterCastAnimation,#iSpellNum=First(i));
+         Send(oSpell,@CastSpell,#who=self,#iSpellPower=piSpellPower);
+      }
+
+      return;
+   }
+
+   StopRadius(mode = 0)
+   "Ends its own radius enchantments of a mode (COMP_SUP_SONG or COMP_SUP_AURA), or all (0)."
+   {
+      local i, oSpell;
+
+      foreach i in plSupport
+      {
+         if (mode = 0 AND (Nth(i,3) = COMP_SUP_SONG OR Nth(i,3) = COMP_SUP_AURA))
+            OR (mode <> 0 AND Nth(i,3) = mode)
+         {
+            oSpell = Send(SYS,@FindSpellByNum,#num=First(i));
+            if oSpell <> $ AND Send(self,@IsPlaying,#what=oSpell)
+            {
+               Send(self,@RemoveRadiusEnchantment,#what=oSpell,
+                    #state=Send(self,@GetRadiusEnchantmentState,#what=oSpell));
+            }
+         }
+      }
+
+      return;
+   }
+
+   Reflect()
+   "While fighting, a reflection of itself every COMPANION_REFLECT_SECONDS, up to the "
+   "reflections a player may keep (summrefl.kod)."
+   {
+      local lSup, oSpell;
+
+      lSup = Send(self,@SupportOf,#mode=COMP_SUP_REFLECT);
+      if lSup = $ OR GetTime() < piNextReflect
+      {
+         return;
+      }
+
+      lSup = First(lSup);
+      oSpell = Send(SYS,@FindSpellByNum,#num=First(lSup));
+      if oSpell = $ OR piMana < Nth(lSup,2)
+         OR Send(oSpell,@CountPlayerReflections,#who=self)
+            >= Send(SETTINGS_OBJECT,@GetPlayerReflectionLimit)
+      {
+         return;
+      }
+
+      piNextReflect = GetTime() + COMPANION_REFLECT_SECONDS;
+      piMana = piMana - Nth(lSup,2);
+      Send(self,@NewMana);
+      Send(self,@MonsterCastAnimation,#iSpellNum=First(lSup));
+      Send(oSpell,@CastSpell,#who=self,#iSpellPower=piSpellPower);
+
+      return;
+   }
+
+   GetMoveSpeed()
+   "Running when its master runs, as fast as them (user.kod RecentMoveSpeed); else its own pace."
+   {
+      local iSpeed;
+
+      if poMaster <> $ AND IsClass(poMaster,&User)
+      {
+         iSpeed = Send(poMaster,@RecentMoveSpeed);
+         if iSpeed > COMPANION_MASTER_WALKS
+         {
+            return Bound(iSpeed,viSpeed,COMPANION_RUN_MAX);
+         }
+      }
+
+      return viSpeed;
+   }
+
+   MoveToMaster()
+   "As Monster's, but beside a master who stands still (within COMPANION_NEAR) it keeps still "
+   "more: it starts a stroll a quarter as often. Monster's steps toward a master it can never "
+   "reach (they block it), so it fidgeted all the time."
+   {
+      local drow, dcol;
+
+      if poMaster = $
+      {
+         propagate;
+      }
+
+      // Prime: the step finder keeps walking round whatever blocked it (ESTATE_AVOIDING) until it stops being blocked, which sends a follower the
+      // wrong way once its owner has turned. With a clear line to its owner there is nothing to walk round: it starts again, straight at them.
+      if (piState & ESTATE_AVOIDING) AND poOwner <> $ AND Send(poOwner,@LineOfSight,#obj1=self,#obj2=poMaster)
+      {
+         piState = piState & ESTATE_AVOID_MASK;
+      }
+
+      drow = ((Send(poMaster,@GetRow) * FINENESS) + Send(poMaster,@GetFineRow)) / 16;
+      dcol = ((Send(poMaster,@GetCol) * FINENESS) + Send(poMaster,@GetFineCol)) / 16;
+      drow = abs(drow - (((piRow * FINENESS) + piFine_row) / 16));
+      dcol = abs(dcol - (((piCol * FINENESS) + piFine_col) / 16));
+      if drow > COMPANION_NEAR OR dcol > COMPANION_NEAR
+         OR (IsClass(poMaster,&User) AND Send(poMaster,@RecentMoveSpeed) > 0)
+      {
+         propagate;
+      }
+
+      if piKeepWalkingSteps < 8
+      {
+         Send(self,@MoveTowards,#oTarget=poMaster,#face_target=TRUE);
+         piKeepWalkingSteps = piKeepWalkingSteps + 1;
+      }
+      // Monster's 5 in 100, a quarter as often
+      else if Random(1,400) <= 5
+      {
+         piKeepWalkingSteps = 0;
+      }
+
+      return;
+   }
+
+   GetPlayerNameColor(rgb = FALSE)
+   "Its name is white, as a player's (a monster's default is black, hard to read: the 2026-10-18 "
+   "play test)."
+   {
+      if rgb
+      {
+         return [255, 255, 255];
+      }
+
+      return NC_PLAYER;
+   }
+
+   GetObjectFlags(what = $)
+   "Its name always shows. Waiting or fallen, nobody can attack it; its owner never can, and "
+   "may give it things and take them back (the vault windows)."
+   {
+      local iFlags;
+
+      iFlags = viObject_flags | piDrawEffectFlag | OF_DISPLAY_NAME;
+      if piCompState <> COMP_ACTIVE
+      {
+         iFlags = iFlags & ~OF_ATTACKABLE;
+      }
+
+      if what <> $ AND what = poSworn
+      {
+         iFlags = (iFlags & ~OF_ATTACKABLE) | OF_BUYABLE | OF_OFFERABLE;
+      }
+
+      return iFlags;
+   }
+
+   ApplyScale(level = 50,health = 35,offense = 200,defense = 200,min_damage = 3,max_damage = 6)
+   "Its strength from its owner's health and the bond (CompanionBook.Rescale); it keeps the "
+   "share of its health it had."
+   {
+      local iOld;
+
+      viLevel = level;
+      piOffense = offense;
+      piDefense = defense;
+      piMinDamage = min_damage;
+      piMaxDamage = max_damage;
+
+      health = Bound(health,1,$);
+      iOld = piMax_hit_points;
+      if iOld > 0
+      {
+         piHit_points = Bound(piHit_points * health / iOld,100,health * 100);
+      }
+      else
+      {
+         piHit_points = health * 100;
+      }
+
+      piMax_hit_points = health;
+
+      return;
+   }
+
+   GainMaxHealth(amount = 0)
+   "Its health comes only from its owner and the bond (CompanionBook.Rescale): what it wears "
+   "(a circlet trades health for mana) changes nothing."
+   {
+      return 0;
+   }
+
+   SetHealthPercent(percent = 100)
+   {
+      piHit_points = Bound(piMax_hit_points * percent,100,piMax_hit_points * 100);
+
+      return;
+   }
+
+   AssessDamage(what = $,damage = $,atype = 0,aspell = 0,bonus = 0,scalefactor = 1000)
+   {
+      if what <> $ AND what <> self
+      {
+         Send(self,@MarkFight);
+         // Prime: when one of its owner's companions is struck, the others (in Defend) answer too
+         if poSworn <> $ AND IsClass(what,&Battler)
+         {
+            Send(poSworn,@CommandMinionAttack,#oTarget=what,#defend=TRUE);
+         }
+      }
+
+      Post(Send(SYS,@GetCompanionBook),@HealthChanged,#comp=self);
+
+      propagate;
+   }
+
+   GainHealthNormal(amount = $,precision = FALSE)
+   "Monster's, but it returns what it gained in hundredths, as Player's does: heal.kod reports "
+   "it (a heal cast on a companion)."
+   {
+      local iBefore;
+
+      if amount = $
+      {
+         return 0;
+      }
+
+      if NOT precision
+      {
+         amount = amount * 100;
+      }
+
+      iBefore = piHit_points;
+      piHit_points = Bound(piHit_points + amount,1,piMax_hit_points * 100);
+      Post(Send(SYS,@GetCompanionBook),@HealthChanged,#comp=self);
+
+      return piHit_points - iBefore;
+   }
+
+   GainHealth(amount = $,precision = FALSE)
+   "Player's name for it, which Vampiric Drain sends its caster."
+   {
+      return Send(self,@GainHealthNormal,#amount=amount,#precision=precision);
+   }
+
+   ////////////////////////////////////////////////////////////// death
+
+   Killed(what = $)
+   "A corpse where it fell, and limbo with its pack and gear; no quest credit, reputation or "
+   "treasure for whoever killed it."
+   {
+      local oBody, oRoom;
+
+      // Prime: a bot is simply gone
+      if pbBot
+      {
+         Send(Send(SYS,@GetPrime),@BotFell,#comp=self,#killer=what);
+         Post(self,@Delete);
+
+         return;
+      }
+
+      oRoom = poOwner;
+      if oRoom = $
+      {
+         return;
+      }
+
+      if what <> $ AND IsClass(what,&Monster) AND Send(what,@GetMaster) <> $
+      {
+         what = Send(what,@GetMaster);
+      }
+
+      oBody = Send(self,@CreateDeadBody,#killer=what);
+      if oBody <> $
+      {
+         Send(oRoom,@NewHold,#what=oBody,#new_row=piRow,#new_col=piCol,
+              #fine_row=piFine_row,#fine_col=piFine_col,#new_angle=Send(self,@GetAngle));
+      }
+
+      if vrSound_death <> $
+      {
+         Send(oRoom,@SomethingWaveRoom,#what=oBody,#wave_rsc=vrSound_death,
+              #flags=SOUND_RANDOM_PITCH);
+      }
+
+      Send(Send(SYS,@GetCompanionBook),@CompanionFell,#comp=self,#corpse=oBody,#killer=what);
+
+      return;
+   }
+
+   CreateDeadBody(killer = $)
+   {
+      // DeadBody asks its killer's name; with none (the dashboard's Kill), its own
+      if killer = $
+      {
+         killer = self;
+      }
+
+      return Create(&CompanionCorpse,
+                    #victim=self,
+                    #killer=killer,
+                    #PlayerBodyOverlay=vrDead_Legs,
+                    #BodyTranslation=(piBody_translations & HUMAN_TRANSLATION_BODY_MASK)
+                                     /HUMAN_TRANSLATION_BODY_MUL,
+                    #LegsTranslation=(piBody_translations & HUMAN_TRANSLATION_LEGS_MASK)
+                                     /HUMAN_TRANSLATION_LEGS_MUL);
+   }
+
+   CreateTreasure(who = $,corpse = $,funds = $)
+   "Nothing it carries is ever lost."
+   {
+      return;
+   }
+
+   ////////////////////////////////////////////////////////////// the pack
+
+   MobIsVaultman(who = $)
+   {
+      return TRUE;
+   }
+
+   GetVaultRetrievalFee(what = $,who = $)
+   {
+      return 0;
+   }
+
+   GetPack()
+   "What it carries for its owner: everything it holds but what it wears."
+   {
+      local i, lPack;
+
+      lPack = $;
+      foreach i in plPassive
+      {
+         if FindListElem(plUsing,i) = 0
+         {
+            lPack = Cons(i,lPack);
+         }
+      }
+
+      return lPack;
+   }
+
+   GetForSale(who = $)
+   "The Withdraw window's list: the pack, for its owner only."
+   {
+      local lPack;
+
+      if who = $ OR who <> poSworn OR piCompState <> COMP_ACTIVE
+      {
+         return $;
+      }
+
+      lPack = Send(self,@GetPack);
+      if lPack = $
+      {
+         Send(who,@MsgSendUser,#message_rsc=companion_pack_empty,#parm1=prName);
+      }
+
+      return lPack;
+   }
+
+   GetBulkMax()
+   "It carries as much as its owner can, besides what it wears."
+   {
+      local i, iMax;
+
+      if poSworn = $
+      {
+         return 0;
+      }
+
+      iMax = Send(poSworn,@GetBulkMax);
+      foreach i in plUsing
+      {
+         iMax = iMax + Send(i,@GetBulk);
+      }
+
+      return iMax;
+   }
+
+   GetWeightMax()
+   {
+      local i, iMax;
+
+      if poSworn = $
+      {
+         return 0;
+      }
+
+      iMax = Send(poSworn,@GetWeightMax);
+      foreach i in plUsing
+      {
+         iMax = iMax + Send(i,@GetWeight);
+      }
+
+      return iMax;
+   }
+
+   ReqOffer(what = $,item_list = $)
+   "Its owner's Deposit window (User.UserDeposit): it takes the things into its pack here. "
+   "Stacks the window split off are copied, as a vault does (storage.kod DepositItems), and "
+   "FALSE is returned so the window's own copies are thrown away."
+   {
+      local i, oNew, iCount;
+
+      if what = $ OR what <> poSworn OR piCompState <> COMP_ACTIVE
+         OR Send(what,@GetOwner) <> poOwner
+      {
+         if what <> $ AND poSworn <> $
+         {
+            Send(what,@MsgSendUser,#message_rsc=companion_not_yours,#parm1=prName,
+                 #parm2=Send(poSworn,@GetTrueName),#type2=STRING_RESOURCE);
+         }
+
+         return FALSE;
+      }
+
+      iCount = Length(Send(self,@GetPack));
+      foreach i in item_list
+      {
+         if iCount >= COMPANION_PACK_MAX
+         {
+            Send(what,@MsgSendUser,#message_rsc=companion_pack_too_many,#parm1=prName);
+
+            break;
+         }
+
+         if NOT IsClass(i,&Item)
+            OR Send(i,@GetBulk) <= 0
+            OR NOT Send(i,@CanBeStoredInVault)
+            OR NOT Send(what,@ReqLeaveHold,#what=i)
+         {
+            Send(what,@MsgSendUser,#message_rsc=companion_pack_cant,#parm1=prName,
+                 #parm2=Send(i,@GetIndef),#parm3=Send(i,@GetName));
+
+            continue;
+         }
+
+         if NOT Send(self,@CanHoldWeightAndBulk,#weight=Send(i,@GetWeight),
+                     #bulk=Send(i,@GetBulk))
+         {
+            Send(what,@MsgSendUser,#message_rsc=companion_pack_full,#parm1=prName,
+                 #parm2=Send(i,@GetIndef),#parm3=Send(i,@GetName));
+
+            continue;
+         }
+
+         if IsClass(i,&NumberItem)
+         {
+            oNew = Create(GetClass(i),#number=Send(i,@GetNumber));
+            Send(self,@NewHold,#what=oNew);
+            Send(what,@RemoveNumberItemFromPossession,#ToBeRemoved=oNew);
+         }
+         else
+         {
+            Send(self,@NewHold,#what=i);
+         }
+
+         ++iCount;
+      }
+
+      Post(Send(SYS,@GetCompanionBook),@SendStatus,#who=what);
+
+      return FALSE;
+   }
+
+   Buy(what = $,item_list = $,number_list = $,funds = $)
+   "Its owner's Withdraw window (User.UserWithdrawalItems): things back out of the pack. "
+   "Anyone else asking to buy from it gets nothing."
+   {
+      local i, lNumbers, iNumber, oSplit;
+
+      if what = $ OR what <> poSworn OR piCompState <> COMP_ACTIVE
+         OR Send(what,@GetOwner) <> poOwner
+      {
+         return FALSE;
+      }
+
+      lNumbers = number_list;
+      foreach i in item_list
+      {
+         iNumber = $;
+         if IsClass(i,&NumberItem)
+         {
+            iNumber = Send(i,@GetNumber);
+            if lNumbers <> $
+            {
+               iNumber = Bound(First(lNumbers),1,iNumber);
+               lNumbers = Rest(lNumbers);
+            }
+         }
+
+         // Only from the pack: never what it wears
+         if Send(i,@GetOwner) <> self OR FindListElem(plUsing,i) <> 0
+         {
+            continue;
+         }
+
+         if iNumber <> $ AND iNumber < Send(i,@GetNumber)
+         {
+            oSplit = Create(GetClass(i),#number=iNumber);
+            if NOT Send(what,@ReqNewHold,#what=oSplit)
+            {
+               Send(what,@MsgSendUser,#message_rsc=companion_owner_full,
+                    #parm1=Send(oSplit,@GetIndef),#parm2=Send(oSplit,@GetName));
+               Send(oSplit,@Delete);
+
+               continue;
+            }
+
+            Send(i,@SubtractNumber,#number=iNumber);
+            Send(what,@NewHold,#what=oSplit);
+
+            continue;
+         }
+
+         if NOT Send(what,@ReqNewHold,#what=i)
+         {
+            Send(what,@MsgSendUser,#message_rsc=companion_owner_full,
+                 #parm1=Send(i,@GetIndef),#parm2=Send(i,@GetName));
+
+            continue;
+         }
+
+         Send(what,@NewHold,#what=i);
+      }
+
+      Post(Send(SYS,@GetCompanionBook),@SendStatus,#who=what);
+
+      return;
+   }
+
+   GiveAllTo(who = $)
+   "Everything in the pack to who, or at their feet (an admin removing it)."
+   {
+      local i, oRoom;
+
+      foreach i in Send(self,@GetPack)
+      {
+         if Send(who,@ReqNewHold,#what=i)
+         {
+            Send(who,@NewHold,#what=i);
+
+            continue;
+         }
+
+         oRoom = Send(who,@GetOwner);
+         if oRoom <> $
+         {
+            Send(oRoom,@NewHold,#what=i,#new_row=Send(who,@GetRow),#new_col=Send(who,@GetCol));
+         }
+      }
+
+      return;
+   }
+
+end
+////////////////////////////////////////////////////////////////////////////////

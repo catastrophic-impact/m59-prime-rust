@@ -1,0 +1,12 @@
+[package]
+name = "prime_rust_client"
+version = "0.0.1"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+
+[dependencies]
+fontdue = { version = "0.9", default-features = false, features = ["std", "hashbrown"] }
+miniquad = "=0.4.8"
+image-webp = "0.2"

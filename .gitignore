@@ -1,0 +1,6 @@
+/.tools/
+/.build/
+/play/
+target/
+__pycache__/
+*.save

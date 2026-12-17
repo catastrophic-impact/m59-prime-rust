@@ -1,0 +1,38 @@
+// Meridian 59, Copyright 1994-2012 Andrew Kirmse and Chris Kirmse.
+// All rights reserved.
+//
+// This software is distributed under a license that is described in
+// the LICENSE file that accompanies it.
+//
+// Meridian is a registered trademark.
+
+
+////////////////////////////////////////////////////////////////////////////////
+RevealWand is Wand
+
+constants:
+
+   include blakston.khd
+
+resources:
+
+
+   RevealWand_label_name_rsc = "wand of revealing"
+   RevealWand_icon_rsc = wand6.bgf
+   RevealWand_desc_rsc = "Magical energy crackles about this slender wand."
+
+classvars:
+
+   vrLabelName = RevealWand_label_name_rsc
+   vrIcon = RevealWand_icon_rsc
+   viSpellEffect = SID_REVEAL
+   viColor = XLAT_TO_BLUE
+
+properties:
+
+   vrDesc = RevealWand_desc_rsc
+
+messages:
+
+end
+////////////////////////////////////////////////////////////////////////////////

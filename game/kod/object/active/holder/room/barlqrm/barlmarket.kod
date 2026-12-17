@@ -1,0 +1,102 @@
+// Meridian 59, Copyright 1994-2012 Andrew Kirmse and Chris Kirmse.
+// All rights reserved.
+//
+// This software is distributed under a license that is described in
+// the LICENSE file that accompanies it.
+//
+// Meridian is a registered trademark.
+
+
+/////////////////////////////////////////////////////////////////////////////////
+BarloqueMarket is BarloqueRoom
+
+constants:
+
+   include blakston.khd
+
+resources:
+
+   room_name_BarloqueMarket = "The citizen's market of Barloque"
+   room_BarloqueMarket = barlmarket.roo
+   BarloqueMarket_music = corloth.ogg
+
+   Market_Appraise_sign_name = "Appraising items"
+   // Ours (docs/adr/0016-abilities.md): valuable things only, appraised from the inventory, and
+   // back to the vault after 30 days unsold (util/shardsabilities.kod, util/playermarket.kod)
+   Market_Appraise_sign_desc = "You may only list items for sale that are appraised. "
+      "Right-click a valuable item in your inventory and press its scales to set the price you want to "
+      "sell it for. Then offer it to Veydran Goldleaf to list it on the market. "
+
+   Market_Items_sign_name    = "Selling items"
+   Market_Items_sign_desc    = "Once your item is put on the market citizens will be able to "
+      "purchase it from Veydran Goldleaf. Once the item is purchased you will be given a trade bond "
+      "worth the cost of the item. Offer it to Veydran Goldleaf and he will give you the shillings."
+      " If you want to remove a item from the market you are able to take any item you place on the "
+      "market for no cost. Anything still unsold after 30 days is sent back to your vault, and must "
+      "be appraised and listed again."
+
+   Market_Reagents_sign_name = "What sells here"
+   Market_Reagents_sign_desc = "The market only deals in valuable things: magical items, and "
+      "anything worth 5,000 shillings or more. Reagents, food and plain gear are best sold to the "
+      "shopkeepers in town. "
+
+classvars:
+
+   viTeleport_row = 17
+   viTeleport_col = 18
+
+   viTerrain_Type = TERRAIN_CITY | TERRAIN_SHOP
+
+   vrName = room_name_BarloqueMarket
+
+properties:
+
+   viPermanent_flags = ROOM_NO_COMBAT
+   prRoom = room_BarloqueMarket
+   piRoom_num = RID_BAR_MARKET
+
+   piBaseLight = LIGHT_MAX
+
+   prMusic = Barvault_music
+   poShrine = $
+
+messages:
+
+   CreateStandardObjects()
+   {
+      Send(self,@NewHold,#what=Create(&Veydran),
+         #new_row=36,#new_col=22,#fine_row=62,#fine_col=40,#new_angle=ANGLE_NORTH);
+
+      Send(self,@NewHold,#what=Create(&Sign,#desc=Market_Items_sign_desc,#name=Market_Items_sign_name),
+            #new_row=35,#new_col=25,#fine_row=28,#fine_col=5);
+      Send(self,@NewHold,#what=Create(&Sign,#desc=Market_Reagents_sign_desc,#name=Market_Reagents_sign_name),
+            #new_row=35,#new_col=20,#fine_row=43,#fine_col=20);
+      Send(self,@NewHold,#what=Create(&Sign,#desc=Market_Appraise_sign_desc,#name=Market_Appraise_sign_name),
+            #new_row=26,#new_col=19,#fine_row=13,#fine_col=38);
+
+      Send(self,@NewHold,#what=Create(&Firepit),#new_row=39,#new_col=21,#fine_row=56,#fine_col=44);
+      Send(self,@NewHold,#what=Create(&Firepit),#new_row=39,#new_col=22,#fine_row=56,#fine_col=44);
+      Send(self,@NewHold,#what=Create(&Firepit),#new_row=39,#new_col=23,#fine_row=56,#fine_col=44);
+
+      Send(self,@NewHold,#what=Create(&Skull),#new_row=9,#new_col=18,#fine_row=46,#fine_col=44);
+      Send(self,@NewHold,#what=Create(&Skull),#new_row=1,#new_col=9,#fine_row=46,#fine_col=44);
+      Send(self,@NewHold,#what=Create(&OrnamentalObject,#type=OO_SKULL10),#new_row=1,#new_col=14,#fine_row=46,#fine_col=44);
+
+      poShrine = Create(&Shrine,#shrine_num=SHRINE_MARKET);
+      Send(self,@NewHold,#what=poShrine,#new_row=28,#new_col=26,#fine_row=8,#fine_col=44);
+
+      propagate;
+   }
+
+   CreateStandardExits()
+   {
+      plExits = $;
+      plExits = Cons([ 6, 1, RID_BAR_PORT, 36, 55, ANGLE_NORTH_WEST ],plExits);
+      plExits = Cons([ 5, 1, RID_BAR_PORT, 36, 55, ANGLE_NORTH_WEST ],plExits);
+
+      propagate;
+   }
+
+
+end
+////////////////////////////////////////////////////////////////////////////////

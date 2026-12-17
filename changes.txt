@@ -1,0 +1,1 @@
+0001 First public version of the Rust server, client and launcher, with the game source and a setup script.
