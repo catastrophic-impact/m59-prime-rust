@@ -15,8 +15,8 @@ const MIN_DYNAMIC_RSC: i32 = 1_000_000; const DEFAULT_REDBOOK: &str = "BLAKSTON:
 
 pub struct Account { pub id: i32, pub name: String, pub password: String, pub kind: u8 }
 pub struct User { pub account: i32, pub obj: i32 }
-struct Session { sock: TcpStream, inbuf: Vec<u8>, outbuf: Vec<u8>, game: bool, account: Option<i32>, seeds: [i32; 5], secure_token: i32, sliding_idx: i32, game_obj: i32, failed: u32, dead: bool }
-pub struct Net { listener: TcpListener, sessions: HashMap<i32, Session>, next_session: i32, accounts: HashMap<String, Account>, users: Vec<User>, next_account: i32, next_dynamic_rsc: i32, redbook: Vec<u8>, redbook_id: i32, secret: String, pub log: Vec<String>, pub admin_lines: Vec<(i32, String)> }
+struct Session { sock: TcpStream, inbuf: Vec<u8>, outbuf: Vec<u8>, game: bool, account: Option<i32>, seeds: [i32; 5], secure_token: i32, sliding_idx: i32, game_obj: i32, failed: u32, dead: bool, last_heard: std::time::Instant }
+pub struct Net { pub closed: bool, pub idle_drop: std::time::Duration, listener: TcpListener, sessions: HashMap<i32, Session>, next_session: i32, accounts: HashMap<String, Account>, users: Vec<User>, next_account: i32, next_dynamic_rsc: i32, redbook: Vec<u8>, redbook_id: i32, secret: String, pub log: Vec<String>, pub admin_lines: Vec<(i32, String)> }
 
 struct W(Vec<u8>);
 impl W { fn u8(&mut self, v: i32) { self.0.push(v as u8); } fn u16(&mut self, v: i32) { self.0.extend_from_slice(&(v as u16).to_le_bytes()); } fn i32(&mut self, v: i32) { self.0.extend_from_slice(&v.to_le_bytes()); }
@@ -33,7 +33,7 @@ impl Net {
         let mut redbook_id = 0;   // the redbook is a named static resource
         for line in std::fs::read_to_string(kodbase).map_err(|e| e.to_string())?.lines() { let f: Vec<&str> = line.split_whitespace().collect(); if f.len() >= 3 && f[0] == "R" && f[1] == redbook_rsc { redbook_id = f[2].parse().unwrap_or(0); } }
         let redbook: Vec<u8> = match vm.resources.get(&redbook_id) { Some(r) => r.chars().map(|c| c as u32 as u8).collect(), None => { redbook_id = 0; DEFAULT_REDBOOK.as_bytes().to_vec() } };
-        Ok(Net { listener, sessions: HashMap::new(), next_session: 1, accounts: HashMap::new(), users: vec![], next_account: 1, next_dynamic_rsc: MIN_DYNAMIC_RSC, redbook, redbook_id, secret: secret.to_string(), log: vec![], admin_lines: vec![] })
+        Ok(Net { closed: false, idle_drop: std::time::Duration::from_secs(30 * 60), listener, sessions: HashMap::new(), next_session: 1, accounts: HashMap::new(), users: vec![], next_account: 1, next_dynamic_rsc: MIN_DYNAMIC_RSC, redbook, redbook_id, secret: secret.to_string(), log: vec![], admin_lines: vec![] })
     }
     pub fn account_count(&self) -> usize { self.accounts.len() }
     fn system_obj(vm: &Vm) -> i32 { vm.built_in[0] }
@@ -50,19 +50,21 @@ impl Net {
                 if let Some(del) = vm.msg_id_by_name("delete") { vm.post(old, del); }
             } } }
         while let Ok((sock, _)) = self.listener.accept() {
+            if self.sessions.len() >= 200 { continue; }   // connection limit: the socket is dropped
             let _ = sock.set_nonblocking(true); let _ = sock.set_nodelay(true);
             let id = self.next_session; self.next_session += 1;
             if let Ok(a) = sock.peer_addr() { let mut b = [0u8; 16]; match a.ip() { std::net::IpAddr::V4(x) => { b[10] = 255; b[11] = 255; b[12..].copy_from_slice(&x.octets()); } std::net::IpAddr::V6(x) => b = x.octets() } vm.session_ip.insert(id, b); }
-            self.sessions.insert(id, Session { sock, inbuf: vec![], outbuf: vec![], game: false, account: None, seeds: [0; 5], secure_token: 0, sliding_idx: -1, game_obj: -1, failed: 0, dead: false });
+            self.sessions.insert(id, Session { sock, inbuf: vec![], outbuf: vec![], game: false, account: None, seeds: [0; 5], secure_token: 0, sliding_idx: -1, game_obj: -1, failed: 0, dead: false, last_heard: std::time::Instant::now() });
             self.send_raw(id, &[P::AP_GETLOGIN as u8]);   // async_windows.c: a new connection is synched at once and asks for the login
         }
         let mut ids: Vec<i32> = self.sessions.keys().cloned().collect(); ids.sort();
         for id in ids {
             let mut buf = [0u8; 8192];
-            loop { let Some(s) = self.sessions.get_mut(&id) else { break }; match s.sock.read(&mut buf) { Ok(0) => { s.dead = true; break; } Ok(n) => s.inbuf.extend_from_slice(&buf[..n]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break, Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue, Err(_) => { s.dead = true; break; } } }
+            loop { let Some(s) = self.sessions.get_mut(&id) else { break }; match s.sock.read(&mut buf) { Ok(0) => { s.dead = true; break; } Ok(n) => { s.inbuf.extend_from_slice(&buf[..n]); s.last_heard = std::time::Instant::now(); } Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break, Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue, Err(_) => { s.dead = true; break; } } }
             self.drain(vm, id);
         }
         for s in self.sessions.values_mut() { if !s.outbuf.is_empty() { match s.sock.write(&s.outbuf) { Ok(n) => { s.outbuf.drain(..n); } Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {} Err(_) => s.dead = true } } }
+        let idle = self.idle_drop; for (i, s) in self.sessions.iter_mut() { if !s.dead && s.last_heard.elapsed() > idle { s.dead = true; self.log.push(format!("session {i}: hung up, nothing heard for {} s", idle.as_secs())); } }   // the original's INACTIVE_GAME (the clients ping every 30 s)
         let dead: Vec<i32> = self.sessions.iter().filter(|(_, s)| s.dead).map(|(i, _)| *i).collect();
         for id in dead { let s = self.sessions.remove(&id).unwrap(); self.hangup_to_kod(vm, &s); }
     }
@@ -145,6 +147,7 @@ impl Net {
     }
     fn accept_login(&mut self, vm: &mut Vm, id: i32, name: &str, pass: &str) {
         let key = name.to_lowercase();
+        if self.closed && !self.accounts.contains_key(&key) { let s = self.sessions.get_mut(&id).unwrap(); s.failed += 1; let many = s.failed >= 5; if many { s.dead = true; } self.send_raw(id, &[if many { P::AP_TOOMANYLOGINS } else { P::AP_LOGINFAILED } as u8]); return; }   // closed server: no account is made by logging in
         let aid = match self.accounts.get(&key) { Some(a) => a.id, None => self.create_account(vm, name, pass) };   // synched.c: an unknown name creates the account and its character slots
         let a = &self.accounts[&key];
         if a.password != pass {

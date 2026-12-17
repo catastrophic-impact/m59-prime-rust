@@ -15,21 +15,32 @@ type Opened = Result<(Conn, (Chars, String)), String>;
 /// an account's characters on the server, what the list shows of them, and what is chosen
 struct Account { conn: Conn, chars: Chars, motd: String, sel: usize, ask: bool }
 fn free(flags: u8) -> bool { flags == 1 || flags == 3 }
-#[derive(Clone, PartialEq)] enum Hit { Create(create::Btn), Open, Close, Name, Pass, List, Pick(usize), Forget(usize), Ok, Dismiss, Panel, Row(usize), LogOff(bool), Audio, Font, Look }
+#[derive(Clone, PartialEq)] enum Hit { Create(create::Btn), Open, Close, Name, Pass, Server, List, Pick(usize), Forget(usize), Ok, Dismiss, Panel, Row(usize), LogOff(bool), Audio, Font, Look }
 enum Step { Closed, Form, Connecting(mpsc::Receiver<Opened>), Select(Account), Create(Box<create::Creator>), Entering(Box<Game>, Instant), Playing(Box<App>) }
 struct Picture { w: usize, h: usize, rgba: Vec<u8> }
 pub struct Shell {
     ctx: Box<dyn mq::RenderingBackend>, assets: String, addr: String, secret: String, rsc: HashMap<i32, String>, rooms: String,
-    step: Step, direct: bool, error: Option<String>, name: String, pass: String, last_pass: String, faces: Option<crate::ui::Ui>, city: Option<String>, field: usize, names: Vec<String>, list: bool,
+    step: Step, direct: bool, ask_server: bool, server: String, error: Option<String>, name: String, pass: String, last_pass: String, faces: Option<crate::ui::Ui>, city: Option<String>, field: usize, names: Vec<String>, list: bool,
     hits: Vec<([i32; 4], Hit)>, last_row: Option<(Instant, usize)>, splash: Option<Picture>, slides: slides::Slides, logo: Option<Picture>, back: Option<(Fb, usize, usize)>, fb: Fb, quad: Option<(mq::Pipeline, mq::Bindings, usize, usize)>,
 }
 /// next to the program, never in the home folder
 fn names_file() -> Option<std::path::PathBuf> { Some(std::env::current_exe().ok()?.parent()?.join("login_names.txt")) }
+fn server_file() -> Option<std::path::PathBuf> { Some(std::env::current_exe().ok()?.parent()?.join("server.txt")) }
+/// "host" or "host:port" -> "host:port" (port 5960 when none is given)
+fn server_addr(s: &str) -> String { let s = s.trim(); if s.is_empty() { String::new() } else if s.rsplit_once(':').map_or(false, |(_, p)| p.parse::<u16>().is_ok()) { s.into() } else { format!("{s}:5960") } }
 fn store(names: &[String]) { if let Some(f) = names_file() { if let Err(e) = std::fs::write(&f, names.join("\n")) { eprintln!("{}: {e}", f.display()); } } }
 impl Shell {
-    pub fn new(assets: String, addr: String, secret: String, rsc: HashMap<i32, String>, rooms: String, started: Option<(Game, Option<String>, f32)>) -> Shell {
+    pub fn new(assets: String, mut addr: String, secret: String, rsc: HashMap<i32, String>, rooms: String, started: Option<(Game, Option<String>, f32)>) -> Shell {
         let mut ctx = mq::window::new_rendering_backend();
         let direct = started.is_some();
+        crate::profanity::set_assets(&assets);   // the game's first lines can arrive before the window's App exists
+        // no --addr: a server running on this computer (the launcher's) is joined without asking; otherwise the form asks for the address
+        let (mut ask_server, mut server) = (false, String::new());
+        if addr.is_empty() {
+            let local = "127.0.0.1:5960";
+            let up = std::net::TcpStream::connect_timeout(&local.parse().unwrap(), Duration::from_millis(400)).is_ok();
+            if up { addr = local.into(); } else { ask_server = true; server = server_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().trim().to_string(); }
+        }
         if started.is_none() { crate::audio::music(SPLASH_MUSIC, 1.0); }
         let step = match started {
             Some((g, shot, pitch)) => { let mut app = App::new(&mut *ctx, &assets, g, shot).unwrap_or_else(|e| fail(&e)); app.view.pitch = pitch; Step::Playing(Box::new(app)) }
@@ -44,17 +55,18 @@ impl Shell {
         let logo = render::sky::pngs(include_bytes!("../prime-logo.png"), 1).ok().and_then(|mut v| v.pop()).map(|(w, h, rgba)| Picture { w: w as usize, h: h as usize, rgba });
         let names: Vec<String> = names_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines().filter(|l| !l.is_empty()).take(MAX_NAMES).map(String::from).collect();
         let slides = slides::Slides::new(&assets);
-        Shell { ctx, slides, assets, addr, secret, rsc, rooms, step, direct, error: None, name: names.first().cloned().unwrap_or_default(), pass: String::new(), last_pass: String::new(), faces: None, city: None, field: 0, names, list: false,
+        Shell { ctx, slides, assets, addr, ask_server, server, secret, rsc, rooms, step, direct, error: None, name: names.first().cloned().unwrap_or_default(), pass: String::new(), last_pass: String::new(), faces: None, city: None, field: 0, names, list: false,
             hits: vec![], last_row: None, splash, logo, back: None, fb: Fb::new(1, 1), quad: None }
     }
-    fn open_form(&mut self) { self.step = Step::Form; self.field = if self.name.is_empty() { 0 } else { 1 }; self.list = false; }
+    fn open_form(&mut self) { self.step = Step::Form; self.field = if self.ask_server && self.server.is_empty() { 2 } else if self.name.is_empty() { 0 } else { 1 }; self.list = false; }
     fn fail_back(&mut self, e: String) { self.error = Some(e); self.pass.clear(); self.open_form(); }
     fn submit(&mut self) {
         match std::mem::replace(&mut self.step, Step::Form) {
-            Step::Form if !self.name.trim().is_empty() && !self.pass.is_empty() => {
+            Step::Form if !self.name.trim().is_empty() && !self.pass.is_empty() && (!self.ask_server || !self.server.trim().is_empty()) => {
                 let (tx, rx) = mpsc::channel();
+                if self.ask_server { self.addr = server_addr(&self.server); if let Some(f) = server_file() { let _ = std::fs::write(f, &self.addr); } }
                 let (addr, user, pass, secret, rsc) = (self.addr.clone(), self.name.trim().to_string(), self.pass.clone(), self.secret.clone(), self.rsc.clone());
-                std::thread::spawn(move || { let _ = tx.send(Conn::connect(&addr).map_err(|_| "The server can't be reached. Is it running?".to_string()).and_then(|mut c| { let chars = c.open(&user, &pass, &secret, &rsc)?; Ok((c, chars)) })); });
+                std::thread::spawn(move || { let _ = tx.send(Conn::connect(&addr).map_err(|_| "The server can't be reached. Check the address and that the server is running.".to_string()).and_then(|mut c| { let chars = c.open(&user, &pass, &secret, &rsc)?; Ok((c, chars)) })); });
                 self.step = Step::Connecting(rx);
             }
             Step::Select(a) => match a.chars.get(a.sel).map(|c| (c.1.clone(), c.2)) {
@@ -87,6 +99,7 @@ impl Shell {
             Hit::LogOff(yes) => if let Step::Select(a) = &mut self.step { a.ask = false; if yes { self.log_off(); } },
             Hit::Name => self.field = 0,
             Hit::Pass => self.field = 1,
+            Hit::Server => self.field = 2,
             Hit::List => self.list = !was,
             Hit::Pick(i) => { self.name = self.names[i].clone(); self.field = 1; }
             Hit::Forget(i) => { self.names.remove(i); store(&self.names); self.list = !self.names.is_empty(); }
@@ -124,8 +137,8 @@ impl Shell {
             (Step::Select(a), K::Up) => a.sel = a.sel.saturating_sub(1),
             (Step::Select(a), K::Down) => a.sel = (a.sel + 1).min(a.chars.len().saturating_sub(1)),
             (Step::Select(..), _) if enter => self.submit(),
-            (Step::Form, K::Tab) => self.field = 1 - self.field,
-            (Step::Form, K::Backspace) => { if self.field == 0 { self.name.pop(); } else { self.pass.pop(); } }
+            (Step::Form, K::Tab) => self.field = (self.field + 1) % if self.ask_server { 3 } else { 2 },
+            (Step::Form, K::Backspace) => { match self.field { 0 => self.name.pop(), 1 => self.pass.pop(), _ => self.server.pop() }; }
             (Step::Form, _) if enter => self.submit(),
             _ => {}
         }
@@ -133,7 +146,7 @@ impl Shell {
     fn typed(&mut self, c: char) {
         if c.is_control() || !c.is_ascii() || self.error.is_some() { return; }
         if matches!(self.step, Step::Create(..)) { return self.creator_typed(c); }
-        let t = match self.step { Step::Form if self.field == 0 => &mut self.name, Step::Form => &mut self.pass, _ => return };
+        let t = match self.step { Step::Form if self.field == 0 => &mut self.name, Step::Form if self.field == 1 => &mut self.pass, Step::Form => &mut self.server, _ => return };
         if t.len() < 30 { t.push(c); }
     }
     fn tick(&mut self) {
@@ -267,23 +280,25 @@ impl Shell {
             }
             Step::Create(..) => self.draw_creator(sw, sh),
             Step::Form => {
-                let b = [(sw - 500) / 2, (sh - 330) / 2, 500, 330];
+                let ex = if self.ask_server { 40 } else { 0 }; let b = [(sw - 500) / 2, (sh - 330 - ex) / 2, 500, 330 + ex];
                 Self::frame(&mut self.fb, b, PANEL); self.hits.push((b, Hit::Panel));
                 let (x, y) = (b[0], b[1]);
                 Self::heading(&mut self.fb, [x, y + 8, 500, 16], "Login");
                 self.fb.text(x + 480, y + 12, "x", DIM); self.hits.push(([x + 464, y, 36, 32], Hit::Close));
-                Self::paragraph(&mut self.fb, x + 20, y + 40, 456, "Meridian 59 Prime is a game played over the Internet. To play, you must have an account with the central server.");
+                Self::paragraph(&mut self.fb, x + 20, y + 40, 456, "To play you need an account on the server you join. Accounts are made by whoever runs that server.");
                 Self::frame(&mut self.fb, [x + 14, y + 80, 472, 72], PANEL);
-                self.fb.title(x + 26, y + 90, "New to Meridian 59 Prime", GOLD);
-                Self::paragraph(&mut self.fb, x + 26, y + 110, 440, "If you don't have an account simply enter your desired account info and it will be made automatically!");
-                Self::frame(&mut self.fb, [x + 14, y + 162, 472, 154], PANEL);
+                self.fb.title(x + 26, y + 90, "No account yet?", GOLD);
+                Self::paragraph(&mut self.fb, x + 26, y + 110, 440, "Ask the person running the server to make one for you in the launcher's Accounts tab.");
+                Self::frame(&mut self.fb, [x + 14, y + 162, 472, 154 + ex], PANEL);
                 self.fb.title(x + 26, y + 174, "Enter Your Account Information", GOLD);
                 self.fb.text(x + 26, y + 207, "Login name:", TEXT);
                 let name = self.name.clone(); self.input([x + 130, y + 197, 340, 28], &name, self.field == 0, Hit::Name);
                 if !self.names.is_empty() { let a = [x + 442, y + 197, 28, 28]; Self::centred(&mut self.fb, a, "v", DIM); self.hits.push((a, Hit::List)); }
                 self.fb.text(x + 26, y + 243, "Password:", TEXT);
                 let dots = "*".repeat(self.pass.len()); self.input([x + 130, y + 233, 340, 28], &dots, self.field == 1, Hit::Pass);
-                let on = !self.name.trim().is_empty() && !self.pass.is_empty(); self.button([x + 290, y + 274, 180, 30], "Log In", Hit::Ok, on);
+                let mut yy = y + 274;
+                if self.ask_server { self.fb.text(x + 26, y + 279, "Server:", TEXT); let sv = self.server.clone(); self.input([x + 130, y + 269, 340, 28], &sv, self.field == 2, Hit::Server); if self.server.is_empty() { self.fb.text(x + 138, y + 279, "address or address:port", DIM); } yy += 40; }
+                let on = !self.name.trim().is_empty() && !self.pass.is_empty() && (!self.ask_server || !self.server.trim().is_empty()); self.button([x + 290, yy, 180, 30], "Log In", Hit::Ok, on);
                 if self.list {
                     for (i, n) in self.names.clone().into_iter().enumerate() {
                         let r = [x + 130, y + 225 + i as i32 * 24, 340, 24];

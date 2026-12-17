@@ -8,7 +8,7 @@ const PANEL: u32 = 0xe8221f1c; const EDGE: u32 = 0xff6b6055; const SLOT: u32 = 0
 const BAR: u32 = 0xff2f8f2f; const BAR_LIMIT: u32 = 0xff1c4a1c; const BAR_LOW: u32 = 0xffd01818; const WORN: u32 = 0xff6e5a12; const PICKED: u32 = 0xff3c5a7a;
 mod chat; mod chatgroups; mod mapnotes; mod help;
 mod drag;
-mod admin; mod password; mod arena; mod chess; mod friends; mod group; mod guild; mod mail; mod news; mod pets; mod quests;
+mod admin; mod describe; mod password; mod arena; mod chess; mod friends; mod group; mod guild; mod mail; mod news; mod pets; mod quests;
 mod hotbar;
 mod hud;
 mod trade;
@@ -27,7 +27,7 @@ const DOLL: [[(&str, &str, usize); 5]; 2] = [
     [("Hand", "hands", 0), ("Ring", "finger", 0), ("Ring", "finger", 1), ("Off", "shield", 0), ("Weapon", "weapon", 0)]];
 const CELL: i32 = 42; const COLS: i32 = 11; const W: i32 = COLS * CELL + 20;
 
-#[derive(Clone, PartialEq)] enum Hit { Panel, Bag, Doll, Close, CloseWho, Tab(usize), Item(u32), Worn(u32), Spell(u32), Cast(u32), Skill(u32), Me, ClearTarget, Trade(trade::Btn), Menu, LogOff, Music, Sound, Font(usize), Look(usize), Quit(bool), Slot(usize), Choice(usize), CancelPick, Chat, ChatMove, ChatSize, Map, Enchant(u32, bool), Rest, Friend(friends::Btn), Pet(pets::Btn), Group(group::Btn), Quest(quests::Btn), Mail(mail::Btn), News(news::Btn), GuildMenu, Guild(guild::Btn), Chess(chess::Btn), Arena(arena::Btn), Zoom(i32), Service(service::Btn), Npc(u32, trade::Act), Opt(options::Btn), Options(bool), Emote(usize), Note(mapnotes::Btn), Help(Option<usize>), WhoMenu, AdminMenu, Admin(admin::Btn), PasswordMenu, Password(password::Btn), Switch }
+#[derive(Clone, PartialEq)] enum Hit { Panel, Bag, Doll, Close, CloseWho, Tab(usize), Item(u32), Worn(u32), Spell(u32), Cast(u32), Skill(u32), Me, ClearTarget, Trade(trade::Btn), Menu, LogOff, Music, Sound, Font(usize), Look(usize), Quit(bool), Slot(usize), Choice(usize), CancelPick, Chat, ChatMove, ChatSize, Map, Enchant(u32, bool), Rest, Friend(friends::Btn), Pet(pets::Btn), Group(group::Btn), Quest(quests::Btn), Mail(mail::Btn), News(news::Btn), GuildMenu, Guild(guild::Btn), Chess(chess::Btn), Arena(arena::Btn), Zoom(i32), Service(service::Btn), Npc(u32, trade::Act), Opt(options::Btn), Options(bool), Emote(usize), Note(mapnotes::Btn), Help(Option<usize>), WhoMenu, AdminMenu, Admin(admin::Btn), PasswordMenu, Password(password::Btn), Describe(describe::Btn), Switch }
 enum Select { Cast(u32), Apply(u32), Verb(String) }
 struct Icon { w: i32, h: i32, px: Vec<u32> }
 pub struct Ui {
@@ -35,7 +35,7 @@ pub struct Ui {
     help: Option<usize>, notes: mapnotes::Notes, open: bool, map: bool, tab: usize, focus: bool, reveal: bool, bag: Vec<u32>, selected: Option<u32>, scroll: i32, hits: Vec<([i32; 4], Hit)>, last_click: Option<(Instant, Hit)>,
     service: Option<service::Open>, trade: trade::Trade, view_click: Option<(Instant, u32)>, last_attack: Option<Instant>, attack_said: Option<Instant>,
     target: Option<u32>, select: Option<Select>, amount: Option<(u32, u32, String)>, examining: bool,
-    emotes: bool, hidden: bool, note: Option<(Instant, String)>, menu: bool, quit_ask: bool, pub quit: bool, pub log_off: bool, pub switch: bool, pub new_password: Option<String>, admin: admin::Panel, password: Option<password::Dialog>, active: Instant, who: bool, drag: Option<drag::Drag>, friends: friends::Panel, pets: pets::Panel, group: group::Panel, quest: quests::Panel, mail: mail::Panel, news: news::Panel, guild: guild::Panel, chess: chess::Panel, arena: arena::Panel, bar: hotbar::Hotbar, hud: hud::Hud, options: Option<options::Window>,
+    emotes: bool, hidden: bool, note: Option<(Instant, String)>, menu: bool, quit_ask: bool, pub quit: bool, pub log_off: bool, pub switch: bool, pub new_password: Option<String>, admin: admin::Panel, password: Option<password::Dialog>, describe: Option<describe::Edit>, active: Instant, who: bool, drag: Option<drag::Drag>, friends: friends::Panel, pets: pets::Panel, group: group::Panel, quest: quests::Panel, mail: mail::Panel, news: news::Panel, guild: guild::Panel, chess: chess::Panel, arena: arena::Panel, bar: hotbar::Hotbar, hud: hud::Hud, options: Option<options::Window>,
 }
 impl Ui {
     pub fn new(assets: &str) -> Result<Ui, String> {
@@ -45,7 +45,7 @@ impl Ui {
         let words: Vec<&str> = json.split('"').skip(1).step_by(2).collect();
         let slots = words.chunks_exact(2).map(|p| (p[0].to_string(), p[1].to_string())).collect();
         Ok(Ui { xl: Xlats::new(&pal.rgb, std::fs::read(format!("{assets}/lightpal.bin")).ok()), assets: assets.into(), pal, bgfs: HashMap::new(), icons: HashMap::new(), slots,
-            help: None, notes: Default::default(), open: false, map: false, tab: 0, focus: false, reveal: false, bag: vec![], selected: None, scroll: 0, hits: vec![], last_click: None, service: None, trade: Default::default(), view_click: None, last_attack: None, attack_said: None, target: None, select: None, amount: None, examining: false, emotes: false, hidden: false, note: None, menu: false, quit_ask: false, quit: false, log_off: false, switch: false, new_password: None, admin: Default::default(), password: None, active: Instant::now(), who: false, drag: None, friends: Default::default(), pets: Default::default(), group: Default::default(), quest: Default::default(), mail: Default::default(), news: Default::default(), guild: Default::default(), chess: Default::default(), arena: Default::default(), bar: Default::default(), hud: hud::Hud::new(), options: None })
+            help: None, notes: Default::default(), open: false, map: false, tab: 0, focus: false, reveal: false, bag: vec![], selected: None, scroll: 0, hits: vec![], last_click: None, service: None, trade: Default::default(), view_click: None, last_attack: None, attack_said: None, target: None, select: None, amount: None, examining: false, emotes: false, hidden: false, note: None, menu: false, quit_ask: false, quit: false, log_off: false, switch: false, new_password: None, describe: None, admin: Default::default(), password: None, active: Instant::now(), who: false, drag: None, friends: Default::default(), pets: Default::default(), group: Default::default(), quest: Default::default(), mail: Default::default(), news: Default::default(), guild: Default::default(), chess: Default::default(), arena: Default::default(), bar: Default::default(), hud: hud::Hud::new(), options: None })
     }
     pub fn target(&self) -> Option<u32> { self.target }
     /// a line over the view for a moment
@@ -54,7 +54,7 @@ impl Ui {
     pub fn map_open(&self) -> bool { self.map }
     /// the line being typed, for the chat box
     pub fn set_typing(&mut self, t: Option<&str>) { self.hud.typing = t.map(String::from); }
-    pub fn wants_keys(&self) -> bool { self.quit_ask || self.options.is_some() || self.password.is_some() || self.admin_wants_keys() || self.note_editing() || self.friends.typing || self.mail_wants_keys() || self.news.posting || self.guild.focus != 0 || self.pets.typing || self.amount.is_some() || self.trade_wants_keys() }
+    pub fn wants_keys(&self) -> bool { self.quit_ask || self.options.is_some() || self.password.is_some() || self.describe.is_some() || self.admin_wants_keys() || self.note_editing() || self.friends.typing || self.mail_wants_keys() || self.news.posting || self.guild.focus != 0 || self.pets.typing || self.amount.is_some() || self.trade_wants_keys() }
     pub fn pointer(&self) -> (f32, f32) { let p = self.hud.pointer(); (p.0 as f32, p.1 as f32) }
     /// a left click on the view belongs to a window or a waiting choice, whatever the button is bound to
     /// a key or a click: the logout timer starts over (logoff.c UserDidSomething)
@@ -81,6 +81,7 @@ impl Ui {
         if self.quit_ask { if let Some(Hit::Quit(yes)) = self.hit(x, y) { (self.quit_ask, self.quit) = (false, yes); } return Ok(()); }
         if self.options.is_some() { return self.options_click(x, y, g); }
         if self.password.is_some() { if let Some(Hit::Password(b)) = self.hit(x, y) { self.password_click(b, g)?; } return Ok(()); }
+        if self.describe.is_some() { if let Some(Hit::Describe(b)) = self.hit(x, y) { self.describe_click(b, g)?; } return Ok(()); }
         if self.menu && !matches!(self.hit(x, y), Some(Hit::Menu | Hit::Help(_) | Hit::WhoMenu | Hit::AdminMenu | Hit::PasswordMenu | Hit::Switch | Hit::Mail(mail::Btn::Open) | Hit::Options(_) | Hit::LogOff | Hit::Music | Hit::Sound | Hit::Font(_) | Hit::Look(_))) { self.menu = false; return Ok(()); }
         if self.examining {
             g.examined = None; self.examining = false;
@@ -138,7 +139,7 @@ impl Ui {
             Hit::AdminMenu => self.admin_open(),
             Hit::Admin(b) => self.admin_click(b, g)?,
             Hit::PasswordMenu => self.password_open(),
-            Hit::Password(_) => {}
+            Hit::Password(_) | Hit::Describe(_) => {}
             Hit::Music => { let (m, s) = crate::audio::switches(); crate::audio::switch(!m, s); }
             Hit::Sound => { let (m, s) = crate::audio::switches(); crate::audio::switch(m, !s); }
             Hit::Font(i) => gfx::set_style(i),
@@ -216,7 +217,7 @@ impl Ui {
         }
     }
     pub fn wheel(&mut self, y: f32, g: &Game) { if y != 0.0 && (self.options_wheel(y) || self.guild_wheel(y) || self.admin_wheel(y) || self.quest_wheel(y) || self.picker_wheel(y) || self.service_wheel(y) || self.mail_wheel(y, g) || self.news_wheel(y, g) || self.trade_wheel(y, g) || self.chat_wheel(y)) { return; } if self.open && y != 0.0 { self.scroll = (self.scroll - y.signum() as i32).max(0); } }
-    pub fn typed(&mut self, c: char) { self.password_typed(c); self.admin_typed(c); self.options_typed(c); self.notes_typed(c); self.trade_typed(c); self.mail_typed(c); self.news_typed(c); self.guild_typed(c); self.friend_typed(c); self.pet_typed(c); if let Some((_, _, s)) = self.amount.as_mut() { if c.is_ascii_digit() && s.len() < 9 { s.push(c); } } }
+    pub fn typed(&mut self, c: char) { self.describe_typed(c); self.password_typed(c); self.admin_typed(c); self.options_typed(c); self.notes_typed(c); self.trade_typed(c); self.mail_typed(c); self.news_typed(c); self.guild_typed(c); self.friend_typed(c); self.pet_typed(c); if let Some((_, _, s)) = self.amount.as_mut() { if c.is_ascii_digit() && s.len() < 9 { s.push(c); } } }
     /// keys that belong to whatever is open, before the bindings; true = the key was ours
     pub fn key(&mut self, k: K, down: &std::collections::HashSet<K>, g: &mut Game) -> Result<bool, String> {
         if self.quit_ask {
@@ -233,7 +234,7 @@ impl Ui {
             }
             return Ok(true);
         }
-        if self.password_key(k, g)? || self.admin_key(k, g)? { return Ok(true); }
+        if self.describe_key(k, g)? || self.password_key(k, g)? || self.admin_key(k, g)? { return Ok(true); }
         if self.guild_key(k, g)? || self.mail_key(k, g)? || self.news_key(k, g) || self.arena_key(k) || self.chess_key(k, g) { return Ok(true); }
         if self.quest_key(k) || self.group_key(k) || self.friend_key(k, g)? { return Ok(true); }
         if self.pet_key(k, g)? { return Ok(true); }
@@ -466,7 +467,9 @@ impl Ui {
         self.mail_tick(g); self.mail_window(fb, g, sw, sh);
         self.looks_draw(fb, g, sw, sh);
         self.examining = g.examined.is_some();
-        if let Some(e) = &g.examined {
+        if g.examined.is_none() { self.describe = None; }
+        if g.examined.as_ref().map_or(false, |e| e.editable && e.object.id == g.me) { self.describe_window(fb, g, sw, sh); }
+        else if let Some(e) = &g.examined {
             let (object, text) = (e.object.clone(), e.text.clone());
             let w = 440.min(sw - 20);
             let mut lines = gfx::wrap(&text, w - 28);

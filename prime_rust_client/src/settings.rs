@@ -19,8 +19,8 @@ pub const TABS: [(&str, &[(&str, &str, &str)]); 6] = [
         ("quickSlot6", "Quick Slot 6", "Key6"), ("quickSlot7", "Quick Slot 7", "Key7"), ("quickSlot8", "Quick Slot 8", "Key8"), ("quickSlot9", "Quick Slot 9", "Key9"), ("quickSlot10", "Quick Slot 10", "Key0"), ("quickSlot11", "Quick Slot 11", "Kp1"), ("quickSlot12", "Quick Slot 12", "Kp2"), ("quickSlot13", "Quick Slot 13", "Kp3"), ("quickSlot14", "Quick Slot 14", "Kp4"), ("quickSlot15", "Quick Slot 15", "Kp5"), ("quickSlot16", "Quick Slot 16", "Kp6"), ("quickSlot17", "Quick Slot 17", "Kp7"), ("quickSlot18", "Quick Slot 18", "Kp8"), ("quickSlot19", "Quick Slot 19", "Kp9"), ("quickSlot20", "Quick Slot 20", "Kp0")]),
 ];
 /// the switches and their defaults
-const FLAGS: [(&str, bool); 28] = [("enhanced", true), ("enhancedWater", true), ("seasons", true), ("weather", true), ("groundDetail", true), ("secondHotbar", false), ("logoutTimer", false), ("ambientSounds", true), ("critters", true), ("nature", true), ("flyers", true), ("questMarkers", true), ("questWay", true), ("questSuggestions", false), ("allHealthBars", true), ("damageNumbers", true), ("pain", true), ("loopSounds", true), ("bounce", true), ("targetLight", true), ("inventoryNumbers", true), ("chatTimestamps", false), ("dynamicMap", true), ("showFps", true),
-    ("typeToChat", false), ("alwaysRun", false), ("attackOnTarget", false), ("dynamicLighting", true)];
+const FLAGS: [(&str, bool); 31] = [("enhanced", true), ("enhancedWater", true), ("seasons", true), ("weather", true), ("groundDetail", true), ("secondHotbar", false), ("logoutTimer", false), ("ambientSounds", true), ("critters", true), ("nature", true), ("flyers", true), ("questMarkers", true), ("questWay", true), ("questSuggestions", false), ("allHealthBars", true), ("damageNumbers", true), ("pain", true), ("loopSounds", true), ("bounce", true), ("targetLight", true), ("inventoryNumbers", true), ("chatTimestamps", false), ("dynamicMap", true), ("showFps", true),
+    ("typeToChat", false), ("alwaysRun", false), ("attackOnTarget", false), ("dynamicLighting", true), ("profanityFilter", false), ("profanityIgnore", false), ("profanityExtra", false)];
 /// the sliders: default, least, most
 const NUMBERS: [(&str, i32, i32, i32); 6] = [("logoutMinutes", 1440, 0, 99999), ("musicVolume", 100, 0, 100), ("soundVolume", 100, 0, 100), ("haloColor", 0, 0, 2), ("mouseXScale", 15, 1, 30), ("mouseYScale", 15, 1, 30)];
 /// settings.ts PRESETS.original: the original game's keys; an action not named has none
@@ -33,18 +33,19 @@ const INVERT: &str = "invertMouse";
 const HOTKEYS: [&str; 12] = ["", "rest", "stand", "neutral", "happy", "sad", "wry", "wave", "point", "", "mail", "quit"];
 
 /// aliases: a word -> the command it stands for. hotkeys: what F1..F12 type, and whether it is sent at once.
-#[derive(Clone)] pub struct Settings { keys: HashMap<String, Vec<String>>, values: HashMap<String, i32>, pub aliases: BTreeMap<String, String>, pub groups: BTreeMap<String, Vec<String>>, pub hotkeys: [(String, bool); 12] }
+#[derive(Clone)] pub struct Settings { keys: HashMap<String, Vec<String>>, values: HashMap<String, i32>, pub aliases: BTreeMap<String, String>, pub groups: BTreeMap<String, Vec<String>>, /** lower case names of players whose speech we don't show (msgfiltr.c ignore list) */ pub ignored: Vec<String>, pub hotkeys: [(String, bool); 12] }
 impl Settings {
     fn defaults() -> Settings {
         let keys = TABS.iter().flat_map(|t| t.1).map(|a| (a.0.to_string(), a.2.split_whitespace().map(String::from).collect())).collect();
         let mut values: HashMap<String, i32> = FLAGS.iter().map(|f| (f.0.to_string(), f.1 as i32)).chain(NUMBERS.iter().map(|n| (n.0.to_string(), n.1))).collect();
         values.insert(INVERT.into(), 0);
-        Settings { keys, values, aliases: BTreeMap::new(), groups: BTreeMap::new(), hotkeys: HOTKEYS.map(|c| (c.to_string(), true)) }
+        Settings { keys, values, aliases: BTreeMap::new(), groups: BTreeMap::new(), ignored: vec![], hotkeys: HOTKEYS.map(|c| (c.to_string(), true)) }
     }
     fn parse(text: &str) -> Settings {
         let mut s = Settings::defaults();
         for l in text.lines() {
             // names can have spaces: tabs between them
+            if let Some(n) = l.strip_prefix("ignore\t") { s.ignored.push(n.to_lowercase()); continue; }
             if let Some(g) = l.strip_prefix("group\t") { let mut n = g.split('\t').map(String::from); if let Some(name) = n.next() { s.groups.insert(name, n.collect()); } continue; }
             let mut w = l.split_whitespace();
             match (w.next(), w.next()) {
@@ -62,6 +63,7 @@ impl Settings {
     fn text(&self) -> String {
         let mut out: Vec<String> = self.values.iter().map(|(n, v)| format!("set {n} {v}")).chain(self.keys.iter().map(|(a, k)| format!("key {a} {}", k.join(" ")).trim_end().to_string())).collect();
         out.extend(self.aliases.iter().map(|(w, c)| format!("alias {w} {c}")));
+        out.extend(self.ignored.iter().map(|n| format!("ignore\t{n}")));
         out.extend(self.groups.iter().map(|(g, m)| std::iter::once("group").chain([g.as_str()]).chain(m.iter().map(String::as_str)).collect::<Vec<_>>().join("\t")));
         out.extend(self.hotkeys.iter().enumerate().map(|(i, h)| format!("hotkey {} {} {}", i + 1, h.1 as i32, h.0).trim_end().to_string()));
         out.sort(); out.join("\n") + "\n"

@@ -51,6 +51,8 @@ impl Conn {
                         body[0] ^= (self.token & 0xff) as u8;
                         if self.idx >= 0 && !self.redbook.is_empty() { self.token = self.token.wrapping_add((self.redbook[self.idx as usize] & 0x7f) as i32); self.idx = (self.idx + 1) % self.redbook.len() as i32; }
                     }
+                    // an echo in game mode (answer to our keepalive ping) starts the cipher over: token = byte ^ 0xED, back to the start of the redbook text (game.c GameEchoPing)
+                    if self.idx >= 0 && body.len() >= 2 && body[0] as i32 == P::BP_ECHO_PING { self.token = (body[1] ^ 0xed) as i32; self.idx = 0; continue; }
                     return Ok(Some(body));
                 }
             }
@@ -79,7 +81,7 @@ impl Conn {
             let b = self.recv(Duration::from_millis(500))?.unwrap_or_default();
             match b.first().map(|&c| c as i32) {
                 Some(P::AP_LOGINOK) => { self.admin = b.get(1) == Some(&1); break; }
-                Some(P::AP_LOGINFAILED) => return Err("That password is not right for this login name.".into()),
+                Some(P::AP_LOGINFAILED) => return Err("Wrong name or password, or this server has no account for you yet. Ask whoever runs it.".into()),
                 Some(P::AP_TOOMANYLOGINS) => return Err("Too many wrong passwords. Try again later.".into()),
                 _ if Instant::now() >= end => return Err("The server did not answer the login.".into()),
                 _ => {}

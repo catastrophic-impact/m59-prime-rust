@@ -3,6 +3,8 @@ use super::{Ui, Hit, PANEL, TEXT, DIM};
 use crate::{game::Game, gfx::Fb};
 
 /// the emotes and moods: command, label, BP_ACTION's number (messages.ts UA)
+/// the longest description we send (the character creator allows the same)
+const MAX_DESCRIPTION: usize = 1000;
 const EMOTES: [(&str, &str, u8); 7] = [("wave", "Wave", 8), ("point", "Point", 9), ("dance", "Dance", 10), ("happy", "Happy", 2), ("sad", "Sad", 3), ("neutral", "Neutral", 1), ("wry", "Wry", 4)];
 impl Ui {
     /// a line typed into the chat box
@@ -32,6 +34,23 @@ impl Ui {
                 Err(e) => { g.say_line(e.into()); Ok(()) }
             },
             "who" if args.is_empty() => { self.who = true; return g.conn.send(&[crate::proto_gen::BP_SEND_PLAYERS as u8]); }
+            "ignore" | "unignore" => {
+                let name = args.to_lowercase();
+                if name.is_empty() { let l = crate::settings::get().ignored.join(", "); g.say_line(if l.is_empty() { "You are ignoring nobody. Use: ignore NAME".into() } else { format!("You are ignoring: {l}") }); return Ok(()); }
+                if name == "everyone" || name == "all" { g.say_line("Use: ignore NAME".into()); return Ok(()); }
+                let (msg, changed) = { let mut s = crate::settings::get();
+                    if word.eq_ignore_ascii_case("ignore") {
+                        if s.ignored.contains(&name) { (format!("You already ignore {args}."), false) } else { s.ignored.push(name); (format!("You no longer see what {args} says."), true) }
+                    } else if let Some(i) = s.ignored.iter().position(|n| *n == name) { s.ignored.remove(i); (format!("You see what {args} says again."), true) } else { (format!("You were not ignoring {args}."), false) } };
+                if changed { crate::settings::save(); }
+                g.say_line(msg); return Ok(());
+            }
+            "describe" | "description" => {
+                if args.is_empty() { g.say_line("Describe yourself: describe TEXT  (others see it when they look at you)".into()); return Ok(()); }
+                let mut m = vec![crate::proto_gen::BP_CHANGE_DESCRIPTION as u8]; m.extend_from_slice(&(g.me & 0x0fff_ffff).to_le_bytes());
+                let t = args.as_bytes(); let t = &t[..t.len().min(MAX_DESCRIPTION)]; m.extend_from_slice(&(t.len() as u16).to_le_bytes()); m.extend_from_slice(t);
+                g.conn.send(&m)?; g.say_line("Your description is changed.".into()); return Ok(());
+            }
             "mail" if args.is_empty() => return self.mail_show(g),
             "arena" if args.is_empty() => return self.arena_show(g),
             "arena" => return crate::friends::command(&mut g.conn, &format!("arena {args}")),

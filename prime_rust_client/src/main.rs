@@ -15,7 +15,7 @@ mod rng;
 #[path = "../../prime_rust/src/path.rs"]
 #[allow(dead_code)]
 mod path;
-mod arena; mod arena_show; mod chess; mod audio; mod critters; mod nature; mod ambient_sounds; mod flyers; mod mail; mod news; mod effects; mod settings; mod follow; mod formats; mod friends; mod game; mod group; mod guild; mod pets; mod quests; mod gfx; mod live; mod login; mod render; mod ui;
+mod arena; mod arena_show; mod chess; mod audio; mod critters; mod nature; mod ambient_sounds; mod flyers; mod mail; mod news; mod effects; mod profanity; mod settings; mod follow; mod formats; mod friends; mod game; mod group; mod guild; mod pets; mod quests; mod gfx; mod live; mod login; mod render; mod ui;
 use miniquad as mq; mod net; mod wire;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ const MOUSE_TURN: f64 = 0.03 * 4096.0 / 360.0; const MOUSE_PITCH: f32 = 0.03 * s
 struct App { eat: bool, fps: (Instant, u32, u32), lost: Option<String>, ui: ui::Ui, g: game::Game, view: render::Renderer, fb: gfx::Fb, typing: Option<String>, draft: String, looking: bool, press: Option<(f32, f32, Instant, f32)>, keys: std::collections::HashSet<mq::KeyCode>, shot: Option<String>, frames: u32, last: Instant }
 impl App {
     fn new(ctx: &mut dyn mq::RenderingBackend, assets: &str, g: game::Game, shot: Option<String>) -> Result<App, String> {
+        profanity::set_assets(assets);
         Ok(App { eat: false, fps: (Instant::now(), 0, 0), lost: None, ui: ui::Ui::new(assets)?, view: render::Renderer::new(ctx, assets)?, g: { let mut g = g; g.follow.set_assets(assets); g.quests.set_assets(assets); g.land = critters::Land::load(assets); g }, fb: gfx::Fb::new(960, 640), typing: None, draft: String::new(), looking: false, press: None, keys: Default::default(), shot, frames: 0, last: Instant::now() })
     }
     fn check(&mut self, r: Result<(), String>) { if let Err(e) = r { self.lost.get_or_insert(e); } }
@@ -203,6 +204,7 @@ fn main() -> Result<(), String> {
     if let Some(i) = a.iter().position(|x| x == "--formats") { for f in &a[i + 1..] { println!("{}", formats::check(f)); } return Ok(()); }
     if let Some(i) = a.iter().position(|x| x == "--live") { for f in &a[i + 1..] { println!("{}", live::check(f)); } return Ok(()); }
     if let Some(i) = a.iter().position(|x| x == "--sprites") { return render::sprites::check(&a[i + 1], &a[i + 2..]); }
+    let login_screen_ask = arg(&a, "--addr").is_none();   // the login screen then looks for a local server or asks for one
     let addr = arg(&a, "--addr").unwrap_or("127.0.0.1:5962".into());
     let (user, pass, want) = (arg(&a, "--user"), arg(&a, "--pass").unwrap_or_default(), arg(&a, "--character").unwrap_or_default());
     let secret = arg(&a, "--secret").unwrap_or("prime-secret".into());
@@ -219,7 +221,7 @@ fn main() -> Result<(), String> {
     };
     // a window without --user starts at the login screen
     if window && shot.is_none() && user.is_none() {
-        mq::start(conf(), move || Box::new(login::Shell::new(assets, addr, secret, rsc, rooms, None)));
+        mq::start(conf(), move || Box::new(login::Shell::new(assets, if login_screen_ask { String::new() } else { addr }, secret, rsc, rooms, None)));
         return Ok(());
     }
     let user = user.ok_or("without the login screen, give --user NAME --pass PASSWORD --character NAME")?;

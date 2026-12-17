@@ -166,12 +166,15 @@ fn serve(args: &[String]) -> Result<(), String> {
     if let Some(f) = arg(args, "--lua") { vm.scripts = Some(lua::Scripts::load(&f, &vm.game)?); }
     vm.diff = args.iter().any(|a| a == "--diff");   // every scripted handler is compared with the compiled one (slow); admin: show difftest
     let port: u16 = arg(args, "--port").and_then(|p| p.parse().ok()).unwrap_or(5962);
-    let mut net = net::Net::listen(&mut vm, "127.0.0.1", port, &arg(args, "--secret").unwrap_or("prime-secret".into()), &kodbase, "system_success_rsc")?;
+    let bind = arg(args, "--bind").unwrap_or("127.0.0.1".into());   // 0.0.0.0 = other computers may join (LAN, port forward)
+    let mut net = net::Net::listen(&mut vm, &bind, port, &arg(args, "--secret").unwrap_or("prime-secret".into()), &kodbase, "system_success_rsc")?;
+    net.closed = args.iter().any(|a| a == "--closed");   // only accounts made by the admin (launcher) may log in
+    if let Some(s) = arg(args, "--idle-seconds").and_then(|p| p.parse().ok()) { net.idle_drop = Duration::from_secs(s); }   // default 1800
     let mut admin = admin::Admin::listen(arg(args, "--admin-port").and_then(|p| p.parse().ok()).unwrap_or(5963), &kodbase)?;
     let save_file = arg(args, "--save").unwrap_or("save/world.save".into()); let save_minutes: u64 = arg(args, "--save-minutes").and_then(|p| p.parse().ok()).unwrap_or(5);
     if std::path::Path::new(&save_file).exists() { save::load_world(&save_file, &mut vm, &mut net)?; println!("loaded the saved world ({} objects, {} accounts) from {save_file}", vm.objects.len(), net.account_count()); }
     else { for (i, class) in [4, 35, 36, 37].iter().enumerate() { let id = vm.create_object(*class, &vec![]); vm.built_in[i] = id; } }
-    println!("booted: {} objects; serving the client protocol on 127.0.0.1:{port}", vm.objects.len());
+    println!("booted: {} objects; serving the client protocol on {bind}:{port}", vm.objects.len());
     let cov = args.iter().position(|a| a == "--coverage").and_then(|i| args.get(i + 1)).cloned(); let write_cov = |vm: &vm::Vm| if let Some(f) = &cov { let _ = std::fs::write(f, lua::coverage_lines(vm).join("\n")); };
     stop_signals(); if cov.is_some() || args.iter().any(|a| a == "--profile") { lua::PROFILE.store(true, std::sync::atomic::Ordering::Relaxed); }
     let started = Instant::now() - Duration::from_millis(vm.now_ms.max(0) as u64);   // the game clock continues where a loaded save stopped

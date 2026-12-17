@@ -12,17 +12,22 @@ impl<'a> R<'a> {
 }
 const ANIM_NONE: u32 = 1; const ANIM_CYCLE: u32 = 2; const ANIM_ONCE: u32 = 3; const ANIM_TRANSLATION: u32 = 9; const ANIM_EFFECT: u32 = 10; const ANIM_DYE: u32 = 11;
 
+/// not on the wire: a player's walking arm
+const ANIM_SWING: u32 = 0x100;
 /// a bitmap-group animation (animate.c AnimateSingle); groups are 0-based here, 1-based on the wire
+/// the arm groups of a walk step: the files only have the two ends of the swing, the hanging arm (0) goes between them
+const SWING: [i32; 4] = [1, 0, 2, 0];
 #[derive(Clone, Default)] pub struct Anim { kind: u32, pub group: i32, low: i32, high: i32, last: i32, period: f64, tick: f64 }
 impl Anim {
     pub fn once(low: i32, high: i32, last: i32, period: f64) -> Anim { Anim { kind: ANIM_ONCE, group: low, low, high, last, period, tick: period } }
     pub fn cycle(low: i32, high: i32, period: f64) -> Anim { Anim { kind: ANIM_CYCLE, group: low, low, high, last: 0, period, tick: period } }
-    pub fn is_none(&self) -> bool { self.kind != ANIM_CYCLE && self.kind != ANIM_ONCE }
+    pub fn is_none(&self) -> bool { self.kind != ANIM_CYCLE && self.kind != ANIM_ONCE && self.kind != ANIM_SWING }
     /// advance by dt ms; true if it took a step
     pub fn step(&mut self, groups: i32, dt: f64) -> bool {
         if self.is_none() { return false; }
         self.tick -= dt; if self.tick > 0.0 { return false; }
-        if self.kind == ANIM_CYCLE {
+        if self.kind == ANIM_SWING { self.last = (self.last + 1) % 4; self.group = SWING[self.last as usize]; }
+        else if self.kind == ANIM_CYCLE {
             self.group = if self.low == self.high { if groups == 0 { self.group + 1 } else { (self.group + 1) % groups } } else { self.low + (self.group - self.low + 1) % (self.high - self.low + 1) };
         } else if self.group == self.high { self.kind = ANIM_NONE; self.group = self.last; } else { self.group += 1; }
         self.tick = self.period; true
@@ -56,7 +61,9 @@ fn animation(r: &mut R) -> Result<Anim, String> {
 pub fn shot_look(r: &mut R) -> Result<Look, String> { let t = translation(r)?; Ok(Look { translation: t, anim: animation(r)?, overlays: vec![] }) }
 fn look(r: &mut R) -> Result<Look, String> {
     let t = translation(r)?; let anim = animation(r)?; let mut overlays = vec![];
-    for _ in 0..r.u8()? { let icon = r.u32()?; let hotspot = r.u8()?; let translation = translation(r)?; overlays.push(Overlay { icon, hotspot, translation, anim: animation(r)? }); }
+    for _ in 0..r.u8()? { let icon = r.u32()?; let hotspot = r.u8()?; let translation = translation(r)?; let mut a = animation(r)?;
+        if matches!(hotspot, 21 | 31) && (a.kind, a.low, a.high, a.period) == (ANIM_CYCLE, 1, 2, 200.0) { (a.kind, a.period, a.tick) = (ANIM_SWING, 100.0, 100.0); }
+        overlays.push(Overlay { icon, hotspot, translation, anim: a }); }
     Ok(Look { translation: t, anim, overlays })
 }
 /// server.c ExtractObject
@@ -99,13 +106,13 @@ pub fn stat(r: &mut R) -> Result<Stat, String> {
 pub struct Spell { pub object: Object, pub targets: u32 }
 pub fn spell(r: &mut R) -> Result<Spell, String> { let s = Spell { object: object(r)?, targets: r.u8()? }; r.u8()?; Ok(s) }
 /// What an examined thing says about itself (BP_LOOK, or UC_LOOK_PLAYER for a player)
-pub struct Examined { pub object: Object, pub text: String }
+pub struct Examined { pub object: Object, pub text: String, /** DF_EDITABLE: we may change this description (our own character) */ pub editable: bool, /** the player's own description (what an editable window lets us change) */ pub desc: String }
 pub fn examined(r: &mut R, player: bool, rsc: &std::collections::HashMap<i32, String>) -> Result<Examined, String> {
     let object = object(r)?; let flags = r.u8()?;
-    let mut text = message(r, rsc).unwrap_or_default();
+    let mut text = message(r, rsc).unwrap_or_default(); let desc: String = markup(&text, 0).into_iter().map(|s| s.0).collect();
     if player { let fixed = message(r, rsc).unwrap_or_default(); text = [fixed, text].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"); }
     else if flags & 3 != 0 && r.remaining() >= 4 { if let Some(i) = message(r, rsc).filter(|s| !s.is_empty()) { text += "\n\n"; text += &i; } }
-    Ok(Examined { object, text: markup(&text, 0).into_iter().map(|s| s.0).collect() })
+    Ok(Examined { editable: flags & 1 != 0, desc, object, text: markup(&text, 0).into_iter().map(|s| s.0).collect() })
 }
 pub struct RoomObject { pub info: Object, pub moving: Look, pub kod_row: i32, pub kod_col: i32, pub angle: i32 }
 /// server.c ExtractNewRoomObject
@@ -115,9 +122,9 @@ pub fn room_object(r: &mut R) -> Result<RoomObject, String> {
 }
 /// BP_CHANGE: the object and its look while moving
 pub fn change(r: &mut R) -> Result<(Object, Look), String> { Ok((object(r)?, look(r)?)) }
-pub struct Player { pub background: u32, pub id: u32, pub room_id: u32, pub room_name: u32, pub room_res: u32, pub ambient: u32, pub player_light: u32 }
+pub struct Player { pub background: u32, pub id: u32, pub room_id: u32, pub room_name: u32, pub room_res: u32, pub ambient: u32, pub player_light: u32, pub wading_sound: u32, pub room_flags: u32 }
 pub fn player(r: &mut R) -> Result<Player, String> {
-    let id = r.u32()?; r.u32()?; r.u32()?; let room_id = r.u32()?; let room_res = r.u32()?; let room_name = r.u32()?; r.u32()?; let (ambient, player_light) = (r.u8()?, r.u8()?); Ok(Player { background: r.u32()?, id, room_id, room_res, room_name, ambient, player_light })
+    let id = r.u32()?; r.u32()?; r.u32()?; let room_id = r.u32()?; let room_res = r.u32()?; let room_name = r.u32()?; r.u32()?; let (ambient, player_light) = (r.u8()?, r.u8()?); Ok(Player { background: r.u32()?, wading_sound: r.u32()?, room_flags: r.u32()?, id, room_id, room_res, room_name, ambient, player_light })
 }
 pub fn room_contents(r: &mut R) -> Result<(u32, Vec<RoomObject>), String> { let room = r.u32()?; let n = r.u16()?; let mut v = vec![]; for _ in 0..n { v.push(room_object(r)?); } Ok((room, v)) }
 pub fn mv(r: &mut R) -> Result<(u32, i32, i32, u32), String> { let id = r.u32()? & 0x0fff_ffff; let row = r.u16()? as i32; let col = r.u16()? as i32; Ok((id, row, col, r.u8()?)) }

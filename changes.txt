@@ -1,2 +1,5 @@
 0001 First public version of the Rust server, client and launcher, with the game source and a setup script.
 0002 Art and sounds download from our own releases page, with credits in NOTICE.md.
+0003 Play with others: a switch in the launcher lets other computers join (LAN, or the Internet with a forwarded port); accounts are made by whoever runs the server. Idle connections are dropped after 30 minutes.
+0004 Client: ignore list, profanity filter (off by default), edit your own character description, windows that glow at night, fireworks, splashing while wading.
+0005 Client: smoother arm swing when walking.

@@ -45,6 +45,8 @@ impl App {
             "restart" => self.job("Restarting...", Job::Restart),
             "save" => self.job("Saving...", Job::Save),
             "start" => { let w = self.world.clone(); self.job("Starting...", Job::Start(w)) }
+            "network" => { let on = server::network_open(&self.dir); let _ = std::fs::write(self.dir.join("network"), if on { "off" } else { "on" });
+                self.message = if self.running { "Takes effect the next time the server starts (Restart).".into() } else { String::new() }; }
             "new world" => { let n = self.field("world").trim().to_string(); self.send(Job::NewWorld(n)); self.fields.remove("world"); }
             "create account" => {
                 let (n, p) = (self.field("name"), self.field("pass"));
@@ -182,6 +184,9 @@ impl App {
                     if on { self.fb.text(r[0] + r[2] - 110, r[1] + 14, "running", GREEN); }
                     else { let l = if self.running { "Switch to" } else { "Start" }; self.button([r[0] + r[2] - 126, r[1] + 4, 120, 28], l, Hit::World(name), idle, TEXT); }
                 }
+                let open = server::network_open(&self.dir);
+                self.fb.text(x, y + h - 64, &format!("Other players on your network or the Internet can join (port {}): ", self.port), TEXT);
+                self.button([x + w - 150, y + h - 72, 150, 28], if open { "On" } else { "Off" }, Hit::Do("network"), idle, if open { GREEN } else { TEXT });
                 self.input([x, y + h - 32, 320, 32], "world", "Name of a new world", false);
                 self.button([x + 332, y + h - 32, 150, 32], "Create world", Hit::Do("new world"), idle, TEXT);
             }

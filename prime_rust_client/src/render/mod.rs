@@ -1,5 +1,5 @@
 // The 3D view, on OpenGL through miniquad: room geometry + the original client's lighting (a port of roomView.ts and the non-enhanced part of lighting.ts).
-pub mod geometry; pub mod objects; pub mod sprites; pub mod sky; pub mod xlat; mod hands; mod post; mod outside; mod moods; mod sunmap; mod glow; mod enhance; mod weather; mod ground;
+pub mod geometry; pub mod objects; pub mod sprites; pub mod sky; pub mod xlat; mod hands; mod post; mod outside; mod moods; mod sunmap; mod glow; mod enhance; mod weather; mod fireworks; mod ground; mod windows;
 use crate::{formats::{bgf, palette, roo}, game::Game};
 use geometry::{Anim, TexInfo};
 use miniquad::*;
@@ -31,6 +31,7 @@ void main() {
 const FRAG: &str = r#"#version 120
 uniform sampler2D tex; uniform sampler2D sunMap; uniform float viewerLight; uniform float ambient;
 uniform sampler2D aoMap; uniform vec4 aoRect; uniform float glowPass;
+uniform sampler2D windowMap; uniform float windowGain; uniform float windowGlow; uniform float windowDaylight;
 uniform vec3 eye; uniform float time; uniform vec4 season; uniform float waterOn; uniform vec3 waterSky; uniform vec3 waterGlint; uniform vec3 waterSunDir;
 varying vec2 vMask; varying vec4 vFx;
 float fxHash(vec2 i) { return fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453); }
@@ -152,6 +153,11 @@ void main() {
     lit = mix(lit, waterSky * mix(1.5, 0.6, clamp(r.z, 0.0, 1.0)), min(f, 0.6) * 0.32 * (0.4 + 0.6 * vSky.w));
     if (vSky.w > 0.5) lit += waterGlint * pow(max(dot(r, waterSunDir), 0.0), 120.0);
   }
+  // the glass of windows glows warm at night, outside; indoors by day it lets daylight in
+  if (windowGain > 0.0) {
+    float wm = texture2D(windowMap, vUv).r;
+    lit += wm * (c.rgb * vec3(1.0, 0.62, 0.3) * windowGlow * windowGain + c.rgb * vec3(0.85, 0.92, 1.0) * windowDaylight);
+  }
   lit = moodOn > 0.5 ? softHighlight(c.rgb * amb, lit) : min(vec3(1.0), lit);
   if (moodOn > 0.5) {
     lit = mix(fogColor, lit, fog);
@@ -166,7 +172,7 @@ pub const UI_FRAG: &str = r#"#version 120
 uniform sampler2D tex; varying vec2 vUv;
 void main() { gl_FragColor = texture2D(tex, vUv); }"#;
 
-#[repr(C)] struct Uniforms { eye: [f32; 3], dir: [f32; 2], proj: [f32; 4], sun: [f32; 2], shade: f32, scroll: [f32; 2], pitch: [f32; 2], viewer_light: f32, ambient: f32, light_pos: [[f32; 4]; 32], light_color: [[f32; 3]; 32], light_count: f32, mood_on: f32, sun_dir: [f32; 3], sun_color: [f32; 3], mood_ambient: [f32; 4], fog_color: [f32; 3], haze_color: [f32; 3], haze: [f32; 4], sun_rect: [f32; 4], sun_mix: [f32; 2], ao_rect: [f32; 4], glow_pass: f32, time: f32, season: [f32; 4], water_on: f32, water_sky: [f32; 3], water_glint: [f32; 3], water_sun: [f32; 3] }
+#[repr(C)] struct Uniforms { eye: [f32; 3], dir: [f32; 2], proj: [f32; 4], sun: [f32; 2], shade: f32, scroll: [f32; 2], pitch: [f32; 2], viewer_light: f32, ambient: f32, light_pos: [[f32; 4]; 32], light_color: [[f32; 3]; 32], light_count: f32, mood_on: f32, sun_dir: [f32; 3], sun_color: [f32; 3], mood_ambient: [f32; 4], fog_color: [f32; 3], haze_color: [f32; 3], haze: [f32; 4], sun_rect: [f32; 4], sun_mix: [f32; 2], ao_rect: [f32; 4], glow_pass: f32, time: f32, season: [f32; 4], water_on: f32, water_sky: [f32; 3], water_glint: [f32; 3], water_sun: [f32; 3], window_gain: f32, window_glow: f32, window_daylight: f32 }
 /// How much snow lies: it builds while it snows under the sky and melts after
 struct Surface { snow: f32, last: std::time::Instant }
 impl Surface {
@@ -183,9 +189,10 @@ impl Surface {
         (g.season.filter(|_| here), if on { self.snow } else { 0.0 })
     }
 }
-struct Mesh { verts: Vec<[f32; 20]>, bind: Bindings, count: i32, anim: Option<Anim>, frames: Vec<TextureId>, shrink: f64, size: (f64, f64) }
+struct Mesh { glass: Option<(TextureId, f32)>, verts: Vec<[f32; 20]>, bind: Bindings, count: i32, anim: Option<Anim>, frames: Vec<TextureId>, shrink: f64, size: (f64, f64) }
 pub struct Renderer {
     assets: String, pal: palette::Palette, pipe: Pipeline, ui_pipe: Pipeline, ui: Option<(Bindings, usize, usize)>,
+    windows: HashMap<u16, windows::Spec>, glass: HashMap<u16, Option<(TextureId, f32)>>,
     bgfs: HashMap<u16, Option<bgf::Bgf>>, textures: HashMap<(u16, usize), TextureId>,
     meshes: Vec<Mesh>, built: (u32, u32), start: std::time::Instant, pub pitch: f32, pub outside: outside::Outside, objects: objects::Objects, sky: sky::Sky, hands: hands::Hands, post: post::Post, moods: moods::Director, sun: sunmap::Sun, solid_textures: HashMap<u16, bool>, surface: Surface, weather: weather::Weather, ground: ground::Ground, glow: glow::Glow, corners: enhance::Corners, occlusion: enhance::Occlusion,
 }
@@ -193,8 +200,8 @@ impl Renderer {
     pub fn new(ctx: &mut dyn RenderingBackend, assets: &str) -> Result<Renderer, String> {
         let pal = palette::parse(&std::fs::read(format!("{assets}/palette.bin")).map_err(|e| format!("{assets}/palette.bin: {e}"))?)?;
         let u = |n: &str, t| UniformDesc::new(n, t);
-        let shader = ctx.new_shader(ShaderSource::Glsl { vertex: VERT, fragment: FRAG }, ShaderMeta { images: vec!["tex".into(), "sunMap".into(), "aoMap".into()], uniforms: UniformBlockLayout { uniforms: vec![
-            u("eye", UniformType::Float3), u("dir", UniformType::Float2), u("proj", UniformType::Float4), u("sun", UniformType::Float2), u("shadeAmount", UniformType::Float1), u("scroll", UniformType::Float2), u("pitch", UniformType::Float2), u("viewerLight", UniformType::Float1), u("ambient", UniformType::Float1), UniformDesc::new("lightPos", UniformType::Float4).array(32), UniformDesc::new("lightColor", UniformType::Float3).array(32), u("lightCount", UniformType::Float1), u("moodOn", UniformType::Float1), u("sunDir", UniformType::Float3), u("sunColor", UniformType::Float3), u("moodAmbient", UniformType::Float4), u("fogColor", UniformType::Float3), u("hazeColor", UniformType::Float3), u("haze", UniformType::Float4), u("sunRect", UniformType::Float4), u("sunMix", UniformType::Float2), u("aoRect", UniformType::Float4), u("glowPass", UniformType::Float1), u("time", UniformType::Float1), u("season", UniformType::Float4), u("waterOn", UniformType::Float1), u("waterSky", UniformType::Float3), u("waterGlint", UniformType::Float3), u("waterSunDir", UniformType::Float3)] } }).map_err(|e| e.to_string())?;
+        let shader = ctx.new_shader(ShaderSource::Glsl { vertex: VERT, fragment: FRAG }, ShaderMeta { images: vec!["tex".into(), "sunMap".into(), "aoMap".into(), "windowMap".into()], uniforms: UniformBlockLayout { uniforms: vec![
+            u("eye", UniformType::Float3), u("dir", UniformType::Float2), u("proj", UniformType::Float4), u("sun", UniformType::Float2), u("shadeAmount", UniformType::Float1), u("scroll", UniformType::Float2), u("pitch", UniformType::Float2), u("viewerLight", UniformType::Float1), u("ambient", UniformType::Float1), UniformDesc::new("lightPos", UniformType::Float4).array(32), UniformDesc::new("lightColor", UniformType::Float3).array(32), u("lightCount", UniformType::Float1), u("moodOn", UniformType::Float1), u("sunDir", UniformType::Float3), u("sunColor", UniformType::Float3), u("moodAmbient", UniformType::Float4), u("fogColor", UniformType::Float3), u("hazeColor", UniformType::Float3), u("haze", UniformType::Float4), u("sunRect", UniformType::Float4), u("sunMix", UniformType::Float2), u("aoRect", UniformType::Float4), u("glowPass", UniformType::Float1), u("time", UniformType::Float1), u("season", UniformType::Float4), u("waterOn", UniformType::Float1), u("waterSky", UniformType::Float3), u("waterGlint", UniformType::Float3), u("waterSunDir", UniformType::Float3), u("windowGain", UniformType::Float1), u("windowGlow", UniformType::Float1), u("windowDaylight", UniformType::Float1)] } }).map_err(|e| e.to_string())?;
         let pipe = ctx.new_pipeline(&[BufferLayout::default(), BufferLayout::default()], &[VertexAttribute::new("pos", VertexFormat::Float3), VertexAttribute::new("uv", VertexFormat::Float2), VertexAttribute::new("light", VertexFormat::Float1), VertexAttribute::new("shade", VertexFormat::Float3), VertexAttribute::new("surface", VertexFormat::Float3), VertexAttribute::new("sky", VertexFormat::Float4), VertexAttribute::new("fx", VertexFormat::Float4), VertexAttribute::with_buffer("mask", VertexFormat::Float2, 1)], shader,
             // client coordinates are left-handed (y south, z up), so a front face is clockwise on screen
             PipelineParams { cull_face: CullFace::Back, front_face_order: FrontFaceOrder::Clockwise, depth_test: Comparison::LessOrEqual, depth_write: true, ..Default::default() });
@@ -203,10 +210,24 @@ impl Renderer {
             PipelineParams { color_blend: Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha))), ..Default::default() });
         let objects = objects::Objects::new(ctx, assets, &pal)?;
         let ground = ground::Ground::new(ctx, assets, &pal)?;
-        Ok(Renderer { ground, weather: weather::Weather::new(ctx, assets)?, surface: Surface { snow: 0.0, last: std::time::Instant::now() }, glow: glow::Glow::new(ctx)?, corners: enhance::Corners::new(ctx), occlusion: Default::default(), moods: moods::Director::new(), sun: sunmap::Sun::new(ctx), solid_textures: HashMap::new(), post: post::Post::new(ctx)?, sky: sky::Sky::new(ctx, assets)?, hands: hands::Hands::new(assets, &pal), objects, assets: assets.into(), pal, pipe, ui_pipe, ui: None, bgfs: HashMap::new(), textures: HashMap::new(), meshes: vec![], built: (0, 0), start: std::time::Instant::now(), pitch: 0.0, outside: Default::default() })
+        Ok(Renderer { windows: windows::load(assets), glass: HashMap::new(), ground, weather: weather::Weather::new(ctx, assets)?, surface: Surface { snow: 0.0, last: std::time::Instant::now() }, glow: glow::Glow::new(ctx)?, corners: enhance::Corners::new(ctx), occlusion: Default::default(), moods: moods::Director::new(), sun: sunmap::Sun::new(ctx), solid_textures: HashMap::new(), post: post::Post::new(ctx)?, sky: sky::Sky::new(ctx, assets)?, hands: hands::Hands::new(assets, &pal), objects, assets: assets.into(), pal, pipe, ui_pipe, ui: None, bgfs: HashMap::new(), textures: HashMap::new(), meshes: vec![], built: (0, 0), start: std::time::Instant::now(), pitch: 0.0, outside: Default::default() })
     }
     pub fn set_target(&mut self, id: Option<u32>) { self.objects.target = id; }
     pub fn picks(&self) -> &[(u32, [f32; 4], f32)] { &self.objects.picks }
+    /// a wall texture's window mask and how brightly its glass glows, made on first use; None without windows
+    fn glass_of(&mut self, ctx: &mut dyn RenderingBackend, id: u16) -> Option<(TextureId, f32)> {
+        if let Some(g) = self.glass.get(&id) { return *g; }
+        let made = (|| {
+            let spec = self.windows.get(&id).filter(|s| s.gain > 0.0)?;
+            let b = &self.bgfs.get(&id)?.as_ref()?.bitmaps[0];
+            let m = windows::mask(&spec.openings, b.width as usize, b.height as usize);
+            let g = windows::gain(&m, &b.pixels, &self.pal.rgb, spec.gain); if g <= 0.0 { return None; }
+            let rgba: Vec<u8> = m.iter().flat_map(|&v| [v, v, v, 255]).collect();
+            let t = ctx.new_texture_from_data_and_format(&rgba, TextureParams { width: b.width as u32, height: b.height as u32, wrap: TextureWrap::Repeat, min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default() });
+            Some((t, g as f32))
+        })();
+        self.glass.insert(id, made); made
+    }
     fn texture(&mut self, ctx: &mut dyn RenderingBackend, id: u16, bitmap: usize) -> TextureId {
         if let Some(t) = self.textures.get(&(id, bitmap)) { return *t; }
         let b = &self.bgfs[&id].as_ref().unwrap().bitmaps[bitmap];
@@ -245,10 +266,11 @@ impl Renderer {
             let bitmaps: Vec<usize> = match (b.group, &b.anim) { (Some(g), _) => vec![of_group(g as usize)], (None, Some(Anim::Cycle { .. })) if bg.groups.len() > 1 => (0..bg.groups.len()).map(of_group).collect(), _ => vec![0] };
             let (shrink, size) = (bg.shrink as f64, (bg.bitmaps[0].width as f64, bg.bitmaps[0].height as f64));
             let frames: Vec<TextureId> = bitmaps.into_iter().map(|i| self.texture(ctx, b.texture, i)).collect();
+            let glass = self.glass_of(ctx, b.texture);
             let data: Vec<[f32; 20]> = b.verts.chunks_exact(3).flat_map(|t| geometry::enrich(room, t, b.texture, land)).collect();
             let idx: Vec<u32> = (0..data.len() as u32).collect();
             let bind = Bindings { vertex_buffers: vec![ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Immutable, BufferSource::slice(&data)), ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::slice(&vec![[65535.0f32; 2]; data.len()]))], index_buffer: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&idx)), images: vec![frames[0]] };
-            self.meshes.push(Mesh { verts: data, bind, count: idx.len() as i32, anim: b.anim, frames, shrink, size });
+            self.meshes.push(Mesh { glass, verts: data, bind, count: idx.len() as i32, anim: b.anim, frames, shrink, size });
         }
     }
     /// Draws the room from the player's eyes, then `overlay` (RGBA, window-sized) on top.
@@ -303,7 +325,7 @@ impl Renderer {
             sun: [sa.cos(), sa.sin()], shade: (g.shade as f32 * 1024.0 / 64.0).floor(), scroll, pitch: [self.pitch.cos(), self.pitch.sin()], viewer_light: g.player_light as f32, ambient: g.ambient as f32, light_pos, light_color, light_count: lights.len() as f32,
             mood_on: mood.on as i32 as f32, sun_dir: mood.sun_dir, sun_color: mood.sun_color, mood_ambient: { let c = mood.mood.ambient_color; [c[0], c[1], c[2], mood.mood.ambient_scale] },
             fog_color: mood.mood.fog_color, haze_color: mood.mood.haze_color, haze: [mood.mood.haze_density, mood.mood.haze_start, 0.85, mood.mood.flame_scale],
-            sun_rect, sun_mix: [mood.hour.fract(), if sun_ready { mood.shadow } else { 0.0 }], ao_rect, glow_pass, time, season, water_on, water_sky, water_glint, water_sun: mood.sun_dir };
+            sun_rect, sun_mix: [mood.hour.fract(), if sun_ready { mood.shadow } else { 0.0 }], ao_rect, glow_pass, time, season, water_on, water_sky, water_glint, water_sun: mood.sun_dir, window_gain: 0.0, window_glow: mood.mood.window_glow, window_daylight: mood.mood.window_daylight };
         ctx.apply_pipeline(&self.pipe);
         for m in self.meshes.iter_mut().filter(|_| !blind) {
             let mut scroll = [0.0f32; 2];
@@ -316,9 +338,10 @@ impl Renderer {
                 }
                 None => {}
             }
-            m.bind.images.truncate(1); m.bind.images.extend([self.sun.texture, self.corners.texture]);
+            m.bind.images.truncate(1); m.bind.images.extend([self.sun.texture, self.corners.texture, m.glass.map_or(self.sun.texture, |g| g.0)]);
             ctx.apply_bindings(&m.bind);
-            ctx.apply_uniforms(UniformsSource::table(&room_uniforms(scroll, self.sun.rect, self.corners.rect, self.sun.ready, 0.0)));
+            let mut u = room_uniforms(scroll, self.sun.rect, self.corners.rect, self.sun.ready, 0.0); u.window_gain = m.glass.map_or(0.0, |g| g.1);
+            ctx.apply_uniforms(UniformsSource::table(&u));
             ctx.draw(0, m.count, 1);
         }
         if let Some(l) = g.live.as_ref().filter(|_| !blind) { self.ground.draw(ctx, g, &l.room, &cam, &mood, if season[0] > 0.5 { Some(season[1] as u8) } else { None }, season[3]); }

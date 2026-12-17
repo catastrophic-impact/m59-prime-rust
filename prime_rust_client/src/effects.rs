@@ -7,7 +7,7 @@ struct Shot { id: u32, from: (f64, f64), to: (f64, f64), progress: f64, per_ms: 
 #[derive(Default)] pub struct Effects {
     pub paralyzed: bool, pub blind: bool,
     /// the weather the server says it is
-    pub raining: bool, pub snowing: bool, pub sand: bool,
+    pub raining: bool, pub snowing: bool, pub sand: bool, pub fireworks: bool,
     /// milliseconds left of each
     pub pain: f64, pub whiteout: f64, pub invert: f64, pub shake: f64, pub blur: f64, pub waver: f64,
     /// a colour flash by xlat id, for `flash_ms`; and one that stays until the server clears it (phase)
@@ -33,9 +33,10 @@ impl Effects {
             17 => self.hold = r.i32()?,
             9 => self.raining = true,
             10 => self.snowing = true,
-            11 => (self.raining, self.snowing) = (false, false),
+            11 => (self.raining, self.snowing, self.fireworks) = (false, false, false),
             12 => self.sand = true,
             13 => self.sand = false,
+            18 => self.fireworks = true,
             _ => {}
         }
         Ok(())

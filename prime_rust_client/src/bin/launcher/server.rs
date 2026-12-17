@@ -12,6 +12,8 @@ pub enum News {
     Status { running: bool, world: String, worlds: Vec<String>, busy: Option<String> },
     Message(String), Rules(HashMap<String, i64>), Accounts(Vec<(String, String, bool)>), Characters(Vec<(i32, String, String)>), Bots(Vec<[String; 3]>), Console(Vec<String>),
 }
+/// the Worlds tab switch (file `network` in the run folder): on = the server listens on every network interface
+pub fn network_open(dir: &Path) -> bool { std::fs::read_to_string(dir.join("network")).map_or(false, |s| s.trim() == "on") }
 pub struct Server { pub dir: PathBuf, pub port: u16, pub admin: u16, conn: Option<TcpStream>, n: u64, prime: Option<i32>, rooms: HashMap<i32, String>, names: HashMap<i32, String>, tx: Sender<News> }
 impl Server {
     pub fn new(dir: PathBuf, port: u16, admin: u16, tx: Sender<News>) -> Server { Server { dir, port, admin, conn: None, n: 0, prime: None, rooms: HashMap::new(), names: HashMap::new(), tx } }
@@ -74,7 +76,7 @@ impl Server {
         let err = log.try_clone().map_err(|e| e.to_string())?;
         // setsid: the server is its own session and keeps running without the launcher
         let ok = std::process::Command::new("setsid").args(["-f", "./prime_rust", "serve", "--data", "data.txt", "--kodbase", "kodbase.txt", "--rsc", "rsc", "--rooms", "rooms", "--pathcache", "pathgrids", "--lua", "scripts", "--save"]).arg(&save)
-            .args(["--port", &self.port.to_string(), "--admin-port", &self.admin.to_string()]).current_dir(&self.dir).stdin(std::process::Stdio::null()).stdout(log).stderr(err).status().map_err(|e| e.to_string())?;
+            .args(["--closed", "--bind", if network_open(&self.dir) { "0.0.0.0" } else { "127.0.0.1" }]).args(["--port", &self.port.to_string(), "--admin-port", &self.admin.to_string()]).current_dir(&self.dir).stdin(std::process::Stdio::null()).stdout(log).stderr(err).status().map_err(|e| e.to_string())?;
         if !ok.success() { return Err("The server program could not be started.".into()); }
         for _ in 0..180 {
             std::thread::sleep(Duration::from_millis(500));

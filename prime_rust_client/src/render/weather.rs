@@ -1,6 +1,6 @@
 // Rain, snow and sandstorms (web client particles.ts = d3dparticle.c), and ours with them: puddles that spread in the rain with rings on them and on
-// open water (puddles.ts), and lightning far off with its thunder (lightning.ts).
-use super::{moods, objects::{self, Camera, Light}};
+// open water (puddles.ts), and lightning far off with its thunder (lightning.ts). Fireworks (fireworks.rs).
+use super::{fireworks, moods, objects::{self, Camera, Light}};
 use crate::{audio, formats::roo, game::Game};
 use miniquad::*;
 use std::time::Instant;
@@ -155,7 +155,7 @@ const FLICKERS: [&[(f64, f64)]; 3] = [&[(70.0, 60.0), (110.0, 0.0)], &[(60.0, 50
 const MAX_VERTS: usize = 90_000;
 pub struct Weather {
     lines: Pipeline, tris: Pipeline, bind: Bindings, rng: Rng, last: Instant, owed: f64, time: f64, old: [f64; 3], room: String,
-    kinds: [Vec<Emitter>; 3],
+    kinds: [Vec<Emitter>; 3], fireworks: fireworks::Fireworks,
     wet: f64, rain: f64, puddles: Vec<Puddle>, water: Vec<(f64, f64, f64, f32)>, placed: Option<(f64, f64)>, step_ms: f64, walked: (f64, f64),
     strike: Option<Strike>, next_ms: f64, overcast: f32,
     /// how bright lightning lights the sky now, 0..1
@@ -179,7 +179,7 @@ impl Weather {
         let bind = Bindings { vertex_buffers: vec![ctx.new_buffer(BufferType::VertexBuffer, BufferUsage::Stream, BufferSource::empty::<Vertex>(MAX_VERTS))], index_buffer: ctx.new_buffer(BufferType::IndexBuffer, BufferUsage::Immutable, BufferSource::slice(&idx)), images: vec![tex] };
         let mut rng = Rng(0x9e3779b97f4a7c15);
         let kinds = [emitters(0, &mut rng), emitters(1, &mut rng), emitters(2, &mut rng)];
-        Ok(Weather { lines, tris, bind, rng, last: Instant::now(), owed: 0.0, time: 0.0, old: [0.0; 3], room: String::new(), kinds, wet: 0.0, rain: 0.0, puddles: vec![], water: vec![], placed: None, step_ms: 0.0, walked: (0.0, 0.0), strike: None, next_ms: 3000.0, overcast: 0.0, flash: 0.0 })
+        Ok(Weather { lines, tris, bind, rng, last: Instant::now(), owed: 0.0, time: 0.0, old: [0.0; 3], room: String::new(), kinds, fireworks: fireworks::Fireworks::new(), wet: 0.0, rain: 0.0, puddles: vec![], water: vec![], placed: None, step_ms: 0.0, walked: (0.0, 0.0), strike: None, next_ms: 3000.0, overcast: 0.0, flash: 0.0 })
     }
     /// how much brighter or darker the sky is for the weather
     pub fn sky_gain(&self, moods: bool) -> f32 { if moods { 1.0 + 1.6 * self.flash } else { 1.0 - 0.4 * self.overcast + 1.6 * self.flash } }
@@ -257,6 +257,7 @@ impl Weather {
         // the emitters follow the eye
         let eye = cam.eye.map(|v| v as f64);
         for e in self.kinds.iter_mut().flatten() { for k in 0..3 { e.pos[k] += eye[k] - self.old[k]; } }
+        self.fireworks.follow([0, 1, 2].map(|k| eye[k] - self.old[k]));
         self.old = eye;
         self.owed = (self.owed + dt * 0.07).min(8.0);
         let steps = self.owed as usize; self.owed -= steps as f64;
@@ -264,6 +265,7 @@ impl Weather {
             if !active { continue; }
             for _ in 0..steps { for e in &mut self.kinds[k] { step(e, room, &mut self.rng); } }
         }
+        if g.fx.fireworks { for _ in 0..steps { self.fireworks.step(); } }
         self.wet = if on { (self.wet + if raining { dt / 60_000.0 } else { -dt / 120_000.0 }).clamp(0.0, 1.0) } else { 0.0 };
         self.rain += ((raining as i32 as f64) - self.rain) * (dt / 1500.0).min(1.0);
         self.overcast += ((raining as i32 as f32) - self.overcast) * (dt as f32 / 8000.0).min(1.0);
@@ -297,6 +299,12 @@ impl Weather {
                     lines.push(vertex([p.pos[0] - p.velocity[0], p.pos[1] - p.velocity[1], p.pos[2] - p.velocity[2]], [c[0], c[1], c[2], 0.0], [0.0; 2], 0.0, 0.0));
                 }
             } }
+        }
+        if g.fx.fireworks {
+            for (pos, v, c) in self.fireworks.shown() {
+                lines.push(vertex(pos, c, [0.0; 2], 0.0, 0.0));
+                lines.push(vertex([pos[0] - v[0], pos[1] - v[1], pos[2] - v[2]], [c[0], c[1], c[2], 0.0], [0.0; 2], 0.0, 0.0));
+            }
         }
         if self.wet > 0.01 || self.rain > 0.01 {
             if self.placed.map_or(true, |p| (p.0 - g.x).hypot(p.1 - g.y) > 1024.0) { self.place(g, room); }

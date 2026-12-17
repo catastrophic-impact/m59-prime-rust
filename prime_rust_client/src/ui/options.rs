@@ -211,7 +211,7 @@ impl Ui {
                     self.flag(fb, px, py + 112, 190, "Log off when idle for", "logoutTimer");
                     let m = settings::num("logoutMinutes"); let m = if m == 0 { String::new() } else { m.to_string() };
                     self.field(fb, [px + 196, py + 109, 70, 23], &m, Field::Minutes, field == Some(Field::Minutes));
-                    fb.text(px + 276, py + 116, "minutes", TEXT);
+                    fb.text(px + 274, py + 116, "min", TEXT);
                     for (i, (l, key)) in [("Enhanced Lighting", "enhanced"), ("Enhanced Water", "enhancedWater"), ("Weather", "weather"), ("Ground Detail", "groundDetail"), ("Seasons", "seasons")].iter().enumerate() {
                         self.flag(fb, px + 310, py + i as i32 * 28, 260, l, key);
                     }
@@ -304,7 +304,8 @@ impl Ui {
             self.flag(fb, r, y + 332, cw, "Add chat timestamps", "chatTimestamps");
             self.flag(fb, r, y + 358, cw, "Show dynamic map", "dynamicMap");
             self.flag(fb, r, y + 384, cw, "Show FPS", "showFps");
-            self.check(fb, r, y + 410, cw, "Filter text profanity (not yet)", false, None);
+            self.flag(fb, r, y + 410, cw, "Filter text profanity", "profanityFilter");
+            self.flag(fb, r, y + 476, cw, "Drop the whole message, not just the word", "profanityIgnore");
             self.flag(fb, r, y + 432, cw, "Quest markers", "questMarkers");
             self.flag(fb, r, y + 454, cw, "Show the way to quests on the map", "questWay");
         }

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 /// what the player is asking for this frame: forward/back, strafe right/left, turn right/left as -1, 0, 1
 #[derive(Default)] pub struct Input { pub forward: i32, pub strafe: i32, pub turn: i32, pub run: bool }
+/// the room's splash and the flags that switch a water depth off, and when we last splashed
+#[derive(Default)] struct Wading { sound: u32, flags: u32, last: Option<Instant> }
 #[derive(Default)] struct Mover { server: (f64, f64), server_at: Option<Instant>, edge_at: Option<Instant>, dest_z: f64, vz: f64, fast: bool, bounce_t: f64, turn: f64 }
 pub(crate) struct Motion { from: (f64, f64), to: (f64, f64), progress: f64, per_ms: f64, speed: f64 }
 pub struct Thing { pub info: wire::Object, pub moving: wire::Look, pub x: f64, pub y: f64, pub angle: i32, pub(crate) motion: Option<Motion>,
@@ -47,6 +49,8 @@ impl Thing {
 /// where an offer stands (offer.c): we offered `mine` (from = None), or `from` offers us `theirs`
 pub struct Offer { pub mine: Vec<wire::Object>, pub theirs: Option<Vec<wire::Object>>, pub from: Option<wire::Object> }
 pub struct Game {
+    /// when we last sent a keepalive ping (the server hangs up a client it has not heard from for 30 minutes)
+    last_ping: Instant,
     /// what a chest or bag we looked into holds (BP_OBJECT_CONTENTS), until the UI takes it
     pub contents: Option<(u32, Vec<wire::Object>)>,
     /// messages naming a player we have not been told of yet, shown when the name comes
@@ -82,13 +86,13 @@ pub struct Game {
     /// command.c pinfo.resting: after "rest" until "stand"; no walking, attacking, doors or casting meanwhile
     pub resting: bool,
     pub stats: HashMap<u32, Vec<wire::Stat>>, pub spells: Vec<wire::Spell>, pub examined: Option<wire::Examined>, asked: bool,
-    pub z: f64, pub bounce: f64, mv: Mover, last_tick: Instant, last_turn_sent: i32,
+    pub z: f64, pub bounce: f64, wading: Wading, mv: Mover, last_tick: Instant, last_turn_sent: i32,
 }
 /// messages.ts SAY: a tell, said to us alone
 const SAY_TELL: u32 = 4;
 impl Game {
     pub fn new(conn: Conn, rsc: HashMap<i32, String>, rooms_dir: String) -> Game {
-        Game { season: None, fx: Default::default(), prefs: None, hands: [None, None], service: None, charinfo: None, players: vec![], contents: None, nameless: vec![], trade: None, offer: None, sellable: None, conn, rsc, rooms_dir, background: 0, bg_overlays: HashMap::new(), ambient: 0, player_light: 0, shade: 0, sun_angle: 0, me: 0, room_id: 0, room_file: String::new(), room_name: String::new(), room: None, live: None, room_epoch: 0, things: HashMap::new(), x: 0.0, y: 0.0, angle: 0, in_room: false, chat: vec![], snaps: 0, moves_sent: 0, me_info: None, me_moving: None, me_version: 0, inventory: vec![], in_use: Default::default(), land: Default::default(), critters: Default::default(), nature: Default::default(), flyers: Default::default(), ambient_sounds: Default::default(), admin_text: String::new(), password_answer: None, mail: Default::default(), news: Default::default(), guild: Default::default(), chess: Default::default(), arena: Default::default(), show: Default::default(), friends: Default::default(), group: Default::default(), quests: Default::default(), follow: Default::default(), pets: Default::default(), enchants: Default::default(), resting: false, stats: HashMap::new(), spells: vec![], examined: None, asked: false, z: 0.0, bounce: 0.0, mv: Mover::default(), last_tick: Instant::now(), last_turn_sent: -1 }
+        Game { last_ping: Instant::now(), season: None, fx: Default::default(), prefs: None, hands: [None, None], service: None, charinfo: None, players: vec![], contents: None, nameless: vec![], trade: None, offer: None, sellable: None, conn, rsc, rooms_dir, background: 0, bg_overlays: HashMap::new(), ambient: 0, player_light: 0, shade: 0, sun_angle: 0, me: 0, room_id: 0, room_file: String::new(), room_name: String::new(), room: None, live: None, room_epoch: 0, things: HashMap::new(), x: 0.0, y: 0.0, angle: 0, in_room: false, chat: vec![], snaps: 0, moves_sent: 0, me_info: None, me_moving: None, me_version: 0, inventory: vec![], in_use: Default::default(), land: Default::default(), critters: Default::default(), nature: Default::default(), flyers: Default::default(), ambient_sounds: Default::default(), admin_text: String::new(), password_answer: None, mail: Default::default(), news: Default::default(), guild: Default::default(), chess: Default::default(), arena: Default::default(), show: Default::default(), friends: Default::default(), group: Default::default(), quests: Default::default(), follow: Default::default(), pets: Default::default(), enchants: Default::default(), resting: false, stats: HashMap::new(), spells: vec![], examined: None, asked: false, z: 0.0, bounce: 0.0, wading: Default::default(), mv: Mover::default(), last_tick: Instant::now(), last_turn_sent: -1 }
     }
     /// a new character is announced before the player list has its name
     fn name_to_come(&self, m: &[u8]) -> bool {
@@ -100,14 +104,17 @@ impl Game {
     pub fn say_line(&mut self, s: String) { for l in s.split('\n') { let mut line = wire::markup(l, 0xc8c8d0); if crate::settings::on("chatTimestamps") { line.insert(0, (clock(), 0x8d8374)); } self.chat.push(line); } while self.chat.len() > 200 { self.chat.remove(0); } }
     /// read what the server sent for up to `wait` and apply it
     pub fn pump(&mut self, wait: Duration) -> Result<(), String> {
+        if self.last_ping.elapsed() >= Duration::from_secs(30) { self.last_ping = Instant::now(); self.conn.send(&[P::BP_PING as u8])?; }
         let end = Instant::now() + wait; let mut first = true;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let Some(b) = self.conn.recv(if first { left } else { Duration::ZERO })? else { return Ok(()) }; first = false;
             if b.is_empty() { continue; }
+            // a message we cannot read is skipped (the frame is whole, so the stream stays in step), not a lost connection
+            let handled = (|| -> Result<(), String> {
             let mut r = wire::R::new(&b);
             match b[0] as i32 {
-                P::BP_PLAYER => { crate::audio::stop_loops(); let p = wire::player(&mut r)?; self.me = p.id & 0x0fff_ffff; if self.room_id != p.room_id { self.enchants[1].clear(); } self.room_id = p.room_id; (self.background, self.ambient, self.player_light) = (p.background, p.ambient, p.player_light); self.room_file = self.name(p.room_res); self.room_name = self.name(p.room_name); self.in_room = false; self.things.clear();
+                P::BP_PLAYER => { crate::audio::stop_loops(); let p = wire::player(&mut r)?; self.me = p.id & 0x0fff_ffff; if self.room_id != p.room_id { self.enchants[1].clear(); } self.room_id = p.room_id; self.wading = Wading { sound: p.wading_sound, flags: p.room_flags, last: None }; (self.background, self.ambient, self.player_light) = (p.background, p.ambient, p.player_light); self.room_file = self.name(p.room_res); self.room_name = self.name(p.room_name); self.in_room = false; self.things.clear();
                     let file = find_room(&self.rooms_dir, &self.room_file).and_then(|f| std::fs::read(f).ok());
                     self.room = file.as_ref().and_then(|b| room::parse(b).ok());
                     self.live = file.as_ref().and_then(|b| roo::parse(b).map_err(|e| eprintln!("room {}: {e}", self.room_file)).ok()).map(Live::new); self.room_epoch += 1; }
@@ -190,7 +197,12 @@ impl Game {
                 P::BP_PLAYERS => { self.players.clear(); for _ in 0..r.u16()? { self.add_player(&mut r)?; } }
                 P::BP_PLAYER_ADD => self.add_player(&mut r)?,
                 P::BP_MESSAGE | P::BP_SYS_MESSAGE => { let raw = r.b[r.p..].to_vec(); if self.name_to_come(&raw) { self.nameless.push(raw); } else if let Some(s) = wire::message(&mut r, &self.rsc) { self.say_line(s); } }
-                P::BP_SAID => { if let Some((from, kind, s)) = wire::said(&mut r, &self.rsc) { if kind == SAY_TELL && from != self.me { crate::audio::play("imp.ogg", 0, None); } self.say_line(s); } }
+                P::BP_SAID => { if let Some((from, kind, s)) = wire::said(&mut r, &self.rsc) {
+                    // msgfiltr.c: speech from a player we ignore is not shown; a blocked tell is reported to the server (BP_SAY_BLOCKED)
+                    let who = self.players.iter().find(|p| p.0 == from).map(|p| p.1.to_lowercase());
+                    let hidden = from != self.me && who.map_or(false, |n| crate::settings::get().ignored.contains(&n));
+                    if hidden { if kind == SAY_TELL { let mut m = vec![P::BP_SAY_BLOCKED as u8]; m.extend_from_slice(&from.to_le_bytes()); self.conn.send(&m)?; } }
+                    else { if kind == SAY_TELL && from != self.me { crate::audio::play("imp.ogg", 0, None); } let s = if crate::settings::on("profanityFilter") { crate::profanity::incoming(&s, crate::settings::on("profanityIgnore"), crate::settings::on("profanityExtra")) } else { s }; self.say_line(s); } } }
                 P::BP_PLAY_WAVE => { let w = wire::play_wave(&mut r)?;
                     let at = if w.object != 0 { if w.object == self.me { Some((self.x, self.y)) } else { self.things.get(&w.object).map(|t| (t.x, t.y)) } }
                         // big row and column, 1-based: the middle of that square
@@ -200,6 +212,9 @@ impl Game {
                 P::BP_PLAY_MUSIC | P::BP_PLAY_MIDI => { let file = self.name(r.u32()?); if !file.is_empty() { crate::audio::music(&file, 0.0); } }
                 _ => {}
             }
+            Ok(())
+            })();
+            if let Err(e) = handled { eprintln!("skipped message {}: {e}", b[0]); }
         }
     }
     fn add_player(&mut self, r: &mut wire::R) -> Result<(), String> {   // state.ts addPlayer: the name arrives with the player entry
@@ -211,9 +226,12 @@ impl Game {
         Ok(())
     }
     pub fn say(&mut self, text: &str) -> Result<(), String> { self.say_as(1, text) }
+    /// say.c FilterSayMessage: outgoing speech with profanity is not sent
+    fn profane(&mut self, text: &str) -> bool { if crate::profanity::blocks(text) { self.say_line(crate::profanity::WARNING.into()); true } else { false } }
     /// messages.ts SAY: 1 normal, 2 yell, 3 broadcast, 6 emote, 10 guild
-    pub fn say_as(&mut self, kind: u8, text: &str) -> Result<(), String> { let mut s = vec![P::BP_SAY_TO as u8, kind]; put_str(&mut s, text); self.conn.send(&s) }
+    pub fn say_as(&mut self, kind: u8, text: &str) -> Result<(), String> { if self.profane(text) { return Ok(()); } let mut s = vec![P::BP_SAY_TO as u8, kind]; put_str(&mut s, text); self.conn.send(&s) }
     pub fn tell(&mut self, to: &[u32], text: &str) -> Result<(), String> {
+        if self.profane(text) { return Ok(()); }
         let mut s = vec![P::BP_SAY_GROUP as u8]; s.extend_from_slice(&(to.len() as u16).to_le_bytes());
         for id in to { s.extend_from_slice(&id.to_le_bytes()); }
         put_str(&mut s, text); self.conn.send(&s)
@@ -325,6 +343,7 @@ impl Game {
             if let Some(rm) = self.room.as_ref() {
                 let eighths = match (i.forward.signum(), i.strafe.signum()) { (1, 1) => 1, (1, -1) => 7, (1, _) => 0, (-1, 1) => 3, (-1, -1) => 5, (-1, _) => 4, (_, 1) => 2, _ => 6 };
                 let mut wk = room::Walker::new(rm, self.things.values().filter(|t| t.info.move_on == 1).map(|t| (t.x, t.y)).collect()); wk.run = i.run;
+                let from = (self.x, self.y);
                 let (nx, ny) = wk.step(self.x, self.y, (self.angle + eighths * 512) & 4095, dt); let edge = wk.exit_side;
                 let (mx, my) = (rm.max_x, rm.max_y);
                 if (nx, ny) != (self.x, self.y) {
@@ -335,6 +354,7 @@ impl Game {
                     }
                     self.mv.bounce_t += dt.min(85.0) / 85.0; self.bounce = if crate::settings::on("bounce") { 32.0 * self.mv.bounce_t.sin() } else { 0.0 };
                 }
+                if (self.x, self.y) != from { self.wade(from); }
                 if edge != ' ' && self.mv.edge_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
                     // against the room's edge: ask the server for the edge exit, with a position just outside
                     let (sx, sy) = (self.x, self.y);
@@ -356,6 +376,17 @@ impl Game {
             }
         }
         Ok(())
+    }
+    /// move.c: a splash while walking in water, spaced out more the deeper it is
+    fn wade(&mut self, from: (f64, f64)) {
+        let Some(room) = self.live.as_ref().map(|l| &l.room) else { return };
+        let depth = room.sector_at(from.0, from.1).filter(|&s| s != 0).map_or(0, |s| room.sectors[s as usize - 1].flags & roo::sf::DEPTH_MASK);
+        if depth == 0 { self.wading.last = None; return; }
+        if self.wading.flags & (1 << (depth - 1)) != 0 { return; }
+        if self.room.as_ref().and_then(|r| r.floor_base(from.0, from.1)).map_or(false, |f| self.z > f) { return; }
+        if self.wading.last.map_or(false, |t| t.elapsed() <= Duration::from_millis(500 * depth as u64)) { return; }
+        self.wading.last = Some(Instant::now());
+        let file = self.name(self.wading.sound); if !file.is_empty() { crate::audio::play(&file, 0, None); }
     }
     /// move.c MoveUpdatePosition: send our position now if it changed enough (also before using a door)
     pub fn flush(&mut self) -> Result<(), String> {
