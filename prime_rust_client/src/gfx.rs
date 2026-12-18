@@ -28,6 +28,36 @@ impl Fb {
             pen += m.advance_width;
         }
     }
+    /// a quest's "!" or "?" over someone's head (the web's .world-marker): bold sans glyph, black outline, soft glow in `glow` (0xRRGGBB);
+    /// `x` is the middle, `y` the bottom of the glyph, `scale` 1.0 = 30 px
+    pub fn marker(&mut self, x: i32, y: i32, s: &str, c: u32, glow: u32, scale: f32) {
+        let size = 30.0 * scale;
+        let mut cache = GLYPHS.lock().unwrap();
+        let cache = cache.get_or_insert_with(Default::default);
+        let key = 100_000 + size as usize;
+        let mut total = 0.0; for ch in s.chars() { total += cache.entry((key, ch)).or_insert_with(|| faces()[1].rasterize(ch, size)).0.advance_width; }
+        let mut pen = x as f32 - total / 2.0;
+        for ch in s.chars() {
+            let (m, cover) = cache.entry((key, ch)).or_insert_with(|| faces()[1].rasterize(ch, size)).clone();
+            // emboldened by one pixel, padded for the outline and the glow
+            let pad = 8usize; let (gw, gh) = (m.width + 1 + pad * 2, m.height + pad * 2);
+            let mut fill = vec![0f32; gw * gh];
+            for r in 0..m.height { for q in 0..m.width { let a = cover[r * m.width + q] as f32 / 255.0; for d in 0..2 { let i = (r + pad) * gw + q + pad + d; fill[i] = fill[i].max(a); } } }
+            let spread = |src: &[f32], rad: i32| { let mut o = vec![0f32; gw * gh]; for r in 0..gh as i32 { for q in 0..gw as i32 { let mut v = 0f32; for dy in -rad..=rad { for dx in -rad..=rad { let (rr, qq) = (r + dy, q + dx); if rr >= 0 && qq >= 0 && (rr as usize) < gh && (qq as usize) < gw { v = v.max(src[rr as usize * gw + qq as usize]); } } } o[r as usize * gw + q as usize] = v; } } o };
+            let outline = spread(&fill, 1);
+            // soft glow: the picture blurred twice (box blur), brightened
+            let blur = |src: &[f32]| { let mut o = vec![0f32; gw * gh]; for r in 0..gh as i32 { for q in 0..gw as i32 { let mut v = 0f32; for dy in -2..=2i32 { for dx in -2..=2i32 { let (rr, qq) = (r + dy, q + dx); if rr >= 0 && qq >= 0 && (rr as usize) < gh && (qq as usize) < gw { v += src[rr as usize * gw + qq as usize]; } } } o[r as usize * gw + q as usize] = v / 25.0; } } o };
+            let halo: Vec<f32> = blur(&blur(&fill)).into_iter().map(|v| (v * 3.0).min(1.0)).collect();
+            let (x0, y0) = (pen.round() as i32 + m.xmin - pad as i32, y - m.height as i32 - m.ymin - pad as i32);
+            for r in 0..gh { for q in 0..gw {
+                let i = r * gw + q; let (px, py) = (x0 + q as i32, y0 + r as i32);
+                self.blend(px, py, (((halo[i] * 0.45 * (1.0 - outline[i])).clamp(0.0, 1.0) * 255.0) as u32) << 24 | glow);
+                self.blend(px, py, ((outline[i] * 255.0) as u32) << 24);
+                self.blend(px, py, ((fill[i] * (c >> 24) as f32) as u32) << 24 | (c & 0xffffff));
+            } }
+            pen += m.advance_width;
+        }
+    }
     /// one colour laid over the whole picture
     pub fn wash(&mut self, c: u32) { for y in 0..self.h as i32 { for x in 0..self.w as i32 { self.blend(x, y, c); } } }
     pub fn blend(&mut self, x: i32, y: i32, c: u32) {

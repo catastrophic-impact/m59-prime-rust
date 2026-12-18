@@ -175,6 +175,10 @@ void main() { vUv = vec2(pos.x, 1.0 - pos.y); gl_Position = vec4(pos * 2.0 - 1.0
 pub const UI_FRAG: &str = r#"#version 120
 uniform sampler2D tex; varying vec2 vUv;
 void main() { gl_FragColor = texture2D(tex, vUv); }"#;
+/// the game's interface picture is uploaded as the framebuffer holds it (B, G, R, A)
+pub const UI_FRAG_BGRA: &str = r#"#version 120
+uniform sampler2D tex; varying vec2 vUv;
+void main() { gl_FragColor = texture2D(tex, vUv).bgra; }"#;
 
 #[repr(C)] struct Uniforms { eye: [f32; 3], dir: [f32; 2], proj: [f32; 4], sun: [f32; 2], shade: f32, scroll: [f32; 2], pitch: [f32; 2], viewer_light: f32, ambient: f32, light_pos: [[f32; 4]; 32], light_color: [[f32; 3]; 32], light_count: f32, mood_on: f32, sun_dir: [f32; 3], sun_color: [f32; 3], mood_ambient: [f32; 4], fog_color: [f32; 3], haze_color: [f32; 3], haze: [f32; 4], sun_rect: [f32; 4], sun_mix: [f32; 2], ao_rect: [f32; 4], glow_pass: f32, time: f32, season: [f32; 4], water_on: f32, water_sky: [f32; 3], water_glint: [f32; 3], water_sun: [f32; 3], window_gain: f32, window_glow: f32, window_daylight: f32 }
 /// How much snow lies: it builds while it snows under the sky and melts after
@@ -209,7 +213,7 @@ impl Renderer {
         let pipe = ctx.new_pipeline(&[BufferLayout::default(), BufferLayout::default()], &[VertexAttribute::new("pos", VertexFormat::Float3), VertexAttribute::new("uv", VertexFormat::Float2), VertexAttribute::new("light", VertexFormat::Float1), VertexAttribute::new("shade", VertexFormat::Float3), VertexAttribute::new("surface", VertexFormat::Float3), VertexAttribute::new("sky", VertexFormat::Float4), VertexAttribute::new("fx", VertexFormat::Float4), VertexAttribute::with_buffer("mask", VertexFormat::Float2, 1)], shader,
             // client coordinates are left-handed (y south, z up), so a front face is clockwise on screen
             PipelineParams { cull_face: CullFace::Back, front_face_order: FrontFaceOrder::Clockwise, depth_test: Comparison::LessOrEqual, depth_write: true, ..Default::default() });
-        let ui_shader = ctx.new_shader(ShaderSource::Glsl { vertex: UI_VERT, fragment: UI_FRAG }, ShaderMeta { images: vec!["tex".into()], uniforms: UniformBlockLayout { uniforms: vec![] } }).map_err(|e| e.to_string())?;
+        let ui_shader = ctx.new_shader(ShaderSource::Glsl { vertex: UI_VERT, fragment: UI_FRAG_BGRA }, ShaderMeta { images: vec!["tex".into()], uniforms: UniformBlockLayout { uniforms: vec![] } }).map_err(|e| e.to_string())?;
         let ui_pipe = ctx.new_pipeline(&[BufferLayout::default()], &[VertexAttribute::new("pos", VertexFormat::Float2)], ui_shader,
             PipelineParams { color_blend: Some(BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha))), ..Default::default() });
         let objects = objects::Objects::new(ctx, assets, &pal)?;
@@ -416,9 +420,12 @@ impl Renderer {
         for (id, at) in &self.objects.tops {
             let Some(crate::quests::Marker::Glyph(s, c)) = g.things.get(id).and_then(|t| crate::quests::marker(t.info.minimap)) else { continue };
             let Some((sx, sy)) = project(g, at.0, at.1, at.2) else { continue };
-            let (tx, ty) = (sx as i32 - crate::gfx::title_width(s) / 2, sy as i32 - 38);
-            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (2, 2)] { fb.title(tx + dx, ty + dy, s, 0xff281400); }
-            fb.title(tx, ty, s, c);
+            // like the web: bigger within 8 squares (1.4x at 2), bobbing, above the head
+            let dist = ((at.0 - cam.eye[0] as f64).hypot(at.1 - cam.eye[1] as f64) / 1024.0) as f32;
+            let scale = 1.0 + 0.4 * ((8.0 - dist) / 6.0).clamp(0.0, 1.0);
+            let bob = if c == 0xffa0a0a0 { 0.0 } else { -3.0 - 3.0 * ((std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f32() % 1.6)) * std::f32::consts::TAU / 1.6).sin() };
+            let glow = match c { 0xffdee4ee => 0xc8d7ff, 0xffd68a42 => 0xe68228, 0xffa0a0a0 => 0x141414, _ => 0xffa000 };
+            fb.marker(sx as i32, (sy + bob * scale) as i32 - 10, s, c, glow, scale);
         }
         // damage and healing floating up (gameScene.ts primeNumber); what dies keeps the place it had
         g.group.numbers.retain(|n| n.born.elapsed().as_millis() < 1100);
@@ -444,8 +451,9 @@ impl Renderer {
         crate::prof::mark(7);
         top(fb, g);
         crate::prof::mark(8);
-        let rgba: Vec<u8> = fb.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
-        let (ow, oh, px) = (fb.w, fb.h, &rgba[..]);
+        // the picture goes up as it is (bytes B, G, R, A in memory); the ui shader swaps the channels
+        let bytes: &[u8] = unsafe { std::slice::from_raw_parts(fb.px.as_ptr() as *const u8, fb.px.len() * 4) };
+        let (ow, oh, px) = (fb.w, fb.h, bytes);
         if !matches!(&self.ui, Some((_, a, b)) if (*a, *b) == (ow, oh)) {
             if let Some((b, _, _)) = self.ui.take() { ctx.delete_texture(b.images[0]); ctx.delete_buffer(b.vertex_buffers[0]); ctx.delete_buffer(b.index_buffer); }
             let quad: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];

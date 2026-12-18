@@ -30,6 +30,8 @@ impl Slides {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
         Slides { files, order: vec![], seed, loading: None, cur: None, prev: None, since: Instant::now(), scaled: [None, None], size: (0, 0) }
     }
+    /// are there pictures to show (else the original splash is the backdrop)
+    pub(super) fn any(&self) -> bool { !self.files.is_empty() }
     fn load(&mut self) {
         // every picture once before any shows again
         if self.order.is_empty() {

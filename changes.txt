@@ -6,3 +6,11 @@
 0006 Bots only pick monsters they can walk to and back from (no more going for mummies behind the lever gate or down the pit in the Raza mausoleum).
 0007 The lever gate in the Raza mausoleum stays open, and the mummies behind it (shadow mummy included) come back a minute after they are cleared.
 0008 Client: much faster drawing in towns with many lights (Bergensdorf in rain); PRIME_PROFILE=1 prints per-frame timings.
+0009 Bots: every Rescue cast is logged with its room and reason (the server prints these lines when PRIME_DEBUG is set).
+0010 Bots: the danger of a route was counted 100 times too high, so bots could not find the way home and used Rescue instead. Bots now reach about three times as many hunting rooms, and every town is connected. A bot never counts the room it stands in as a wall.
+0011 Bots hunt in rooms up to 60% of their strength (was 85%) and give up a room faster when no monster can be reached. Kills, flees and deaths are logged per room (when the server runs with PRIME_DEBUG).
+0012 Bots now change home town now and then, to a town with enough hunting rooms for their strength.
+0013 Bots: the Bergensdorf inn (and 7 other doors that the game can walk to but the bot map had dropped) are now on the bots' map, so bots living in Bergensdorf can walk back into their inn.
+0014 Client: quick-slot picker offers Attack (your target), Companions attack, your skills and spells (no more bag items); quest "!" and "?" over heads are now large, bold, outlined and glowing, and bob.
+0015 Client: the interface picture is uploaded without a per-pixel copy, and the game no longer waits up to 5 ms for network data every frame (it was costing about 6 ms of each frame: 45 FPS became a steady 60 on the Deck); PRIME_PROFILE=1 now also shows the real time between frames.
+0016 Client: the start screen shows one of the slideshow pictures straight away instead of the troll (the troll stays only when there are no slideshow pictures).

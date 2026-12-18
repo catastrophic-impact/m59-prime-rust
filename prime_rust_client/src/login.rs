@@ -216,7 +216,8 @@ impl Shell {
     fn backdrop(&mut self, w: usize, h: usize) {
         if !matches!(&self.back, Some((_, a, b)) if (*a, *b) == (w, h)) {
             let mut fb = Fb::new(w, h); fb.px.fill(0xff000000);
-            if let Some(p) = &self.splash { fb = slides::cover(p, w, h); }
+            // the original splash (the troll) only when there is no slideshow; otherwise black until the first picture is read
+            if let Some(p) = self.splash.as_ref().filter(|_| !self.slides.any()) { fb = slides::cover(p, w, h); }
             self.back = Some((fb, w, h));
         }
         if (self.fb.w, self.fb.h) != (w, h) { self.fb = Fb::new(w, h); }

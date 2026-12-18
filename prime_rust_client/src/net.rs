@@ -57,8 +57,12 @@ impl Conn {
                 }
             }
             if Instant::now() >= end { return Ok(None); }
-            let mut tmp = [0u8; 8192]; self.s.set_read_timeout(Some(Duration::from_millis(5))).ok();
-            match self.s.read(&mut tmp) { Ok(0) => return Err("server closed the connection".into()), Ok(n) => self.buf.extend_from_slice(&tmp[..n]), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}, Err(e) => return Err(e.to_string()) }
+            // a short wait (the game loop checking once per frame) must never block: look, and go on when nothing is there
+            let quick = wait <= Duration::from_millis(2);
+            let mut tmp = [0u8; 8192]; if quick { self.s.set_nonblocking(true).ok(); } else { self.s.set_read_timeout(Some(Duration::from_millis(5))).ok(); }
+            let got = self.s.read(&mut tmp);
+            if quick { self.s.set_nonblocking(false).ok(); if matches!(&got, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock) { return Ok(None); } }
+            match got { Ok(0) => return Err("server closed the connection".into()), Ok(n) => self.buf.extend_from_slice(&tmp[..n]), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}, Err(e) => return Err(e.to_string()) }
         }
     }
     pub fn expect(&mut self, cmd: i32, what: &str) -> Result<Vec<u8>, String> {

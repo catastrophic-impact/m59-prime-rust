@@ -408,6 +408,22 @@ function bake(roo: string, rid: number, kind: Graph["kind"], region: number, byR
         if (dd < cd) { cd = dd; c = i; }
       }
     }
+    // a door the game's planner walks to (squares.json) but with no main-floor cell within 12 squares: the bake's floor grid is cut there (a closed point, a thin wall)
+    // while the game walks through. Keep the door on the nearest main-floor cell anywhere in the room; bots walk the last bit with their own planner.
+    if (c < 0 && !side) {
+      const sq0 = SQUARES[String(rid)]?.[`${d.row},${d.col}`];
+      if (sq0 && sq0[0] > 0) {
+        for (let i = 0; i < g.walk.length; i++) {
+          if (!isOpen(g, i) || g.area[i] !== mainArea) continue;
+          const q = cellCentre(g, i);
+          if (Math.round((q.x - SQ / 2) % SQ) !== 0 || Math.round((q.y - SQ / 2) % SQ) !== 0) continue;
+          const dd = dist(q, d.at);
+          if (dd < cd) { cd = dd; c = i; }
+        }
+        if (c >= 0 && cd > 35 * SQ) c = -1;
+        if (c >= 0) console.log(`  ${roo}: door to ${d.to} at ${d.row},${d.col} kept: the planner reaches it, nearest main floor ${Math.round(cd / SQ)} squares away`);
+      }
+    }
     if (c < 0) return;
     const cc = cellCentre(g, c);
     const sq = squareOf(cc.x, cc.y);

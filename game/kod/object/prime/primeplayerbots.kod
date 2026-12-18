@@ -1065,12 +1065,19 @@ messages:
 
             iDps = Nth(i,5);
             iVision = Nth(i,6);
+            // at most two attackers at once on a dash across (five is the worst case, not the usual one)
             iAttackers = Nth(i,7);
+            if iAttackers > 2
+            {
+               iAttackers = 2;
+            }
+
             // Sprint travel is estimated at 0.5 seconds per nav square, with
             // extra exposure for the room's longest reported vision distance.
             iExposure = (iSquares + 2 * iVision) * 500;
 
-            return iDps * iAttackers * iExposure / 1000;
+            // the room's dps is in hundredths of a hit point (GetDamage), the result is in hit points
+            return iDps * iAttackers * iExposure / 100000;
          }
       }
 
@@ -1598,7 +1605,7 @@ messages:
    "Risk-weighted room-door search constrained to survivable sprint routes. toRid 0 returns the list of reachable room numbers, toRid > 0 returns [ first door, cost, damage ] or $."
    {
       local lStates, lState, lBest, lRoomInfo, lNextInfo, lDoors, lDoor, iDoor, iBestScore, i, iRid, iNextRid, iCost, iDamage, iScore, iFirst,
-         iExisting, iIterations, lResult, iArrive, iNextArrive;
+         iExisting, iIterations, lResult, iArrive, iNextArrive, iRoomDamage;
 
       if toRid > 0 AND fromRid = toRid
       {
@@ -1653,8 +1660,11 @@ messages:
             continue;
          }
 
-         iDamage = Nth(lBest,3) + Send(self,@PBotRouteRoomDamage,#rid=iRid,#iSquares=Nth(lRoomInfo,2));
-         if iDamage >= iHealth
+         // a room that alone would kill the bot on a dash is a wall; the damage over the whole route is only a cost (the bot rests between legs, the route is planned again in each room)
+         iRoomDamage = Send(self,@PBotRouteRoomDamage,#rid=iRid,#iSquares=Nth(lRoomInfo,2));
+         iDamage = Nth(lBest,3) + iRoomDamage;
+         // (the room it stands in is never a wall: it is already in it and must be able to leave)
+         if iRoomDamage >= iHealth AND iRid <> fromRid
          {
             continue;
          }
@@ -2489,6 +2499,11 @@ messages:
          return;
       }
 
+      if NOT keep AND (act = PBA_INN OR act = PBA_TOWN)
+      {
+         Send(self,@PBotConsiderHome,#id=id);
+      }
+
       lRegion = Send(self,@PBotRegion,#home=Nth(lId,7));
       if act = PBA_INN
       {
@@ -2526,6 +2541,79 @@ messages:
       Send(self,@PBotPlaceAtDoor,#id=id,#rid=iRid);
 
       return;
+   }
+
+   PBotHomeRooms(lTown = $,iHealth = 1)
+   "How many hunt rooms in the bot's band (rule piBotHuntBandLow..High of its health) can it reach from the inn of this town with the danger rule: the measure of whether a town is a good home for it."
+   {
+      local lRoutes, i, lRoute, iCount;
+
+      lRoutes = Send(self,@PBotRouteEstimate,#fromRid=First(Nth(lTown,3)),#fromNode=1,#toRid=0,#iHealth=iHealth);
+      iCount = 0;
+      foreach i in plPBotRooms
+      {
+         if Nth(i,2) * 100 >= iHealth * piBotHuntBandLow AND Nth(i,2) * 100 <= iHealth * piBotHuntBandHigh
+         {
+            foreach lRoute in lRoutes
+            {
+               if lRoute = First(i)
+               {
+                  ++iCount;
+               }
+            }
+         }
+      }
+
+      return iCount;
+   }
+
+   PBotConsiderHome(id = 0)
+   "Now and then (one activity start in twelve) a bot in town looks at another home town: it moves there when that town has at least three hunt rooms for it (PBotHomeRooms), chosen by chance in proportion to the rooms of the new town against its present one, and a safe way leads from its old inn to the new one. It then walks there like a bot away from its home town; Rescue takes it to the new home if it gets stuck. TRUE when it moved."
+   {
+      local lId, iHealth, lTowns, lTown, lCur, iCur, iNew, lRoute;
+
+      if Random(1,12) <> 1
+      {
+         return FALSE;
+      }
+
+      lId = Send(self,@PBotIdentity,#id=id);
+      if lId = $
+      {
+         return FALSE;
+      }
+
+      iHealth = Nth(lId,5);
+      lTowns = Send(self,@NavTowns);
+      lTown = Nth(lTowns,Random(1,Length(lTowns)));
+      if First(lTown) = Nth(lId,7)
+      {
+         return FALSE;
+      }
+
+      lCur = Send(self,@PBotRegion,#home=Nth(lId,7));
+      iNew = Send(self,@PBotHomeRooms,#lTown=lTown,#iHealth=iHealth);
+      if iNew < 3
+      {
+         return FALSE;
+      }
+
+      iCur = Send(self,@PBotHomeRooms,#lTown=lCur,#iHealth=iHealth);
+      if Random(1,iNew + iCur) > iNew
+      {
+         return FALSE;
+      }
+
+      lRoute = Send(self,@PBotRouteEstimate,#fromRid=First(Nth(lCur,3)),#fromNode=1,#toRid=First(Nth(lTown,3)),#iHealth=iHealth);
+      if lRoute = $ OR First(lRoute) = $
+      {
+         return FALSE;
+      }
+
+      Debug("PBOT-REHOME bot",id,"from",Nth(lId,7),"to",First(lTown),"hunt rooms there",iNew,"here",iCur,"health",iHealth);
+      Send(self,@PBotSet,#id=id,#pos=7,#value=First(lTown));
+
+      return TRUE;
    }
 
    PBotAwayFromTown(oBot = $,home = 0)
@@ -2627,7 +2715,7 @@ messages:
       oBot = Send(self,@PBotBodyOf,#id=id);
       if oBot <> $
       {
-         Send(oBot,@CastRescue);
+         Send(oBot,@CastRescue,#why=4);
       }
 
       return;

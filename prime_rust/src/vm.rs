@@ -27,7 +27,7 @@ type Named = Vec<(i32, i32)>;
 #[derive(Clone)] pub struct Timer { pub obj: i32, pub msg: i32, pub at: i64 }
 
 pub struct Vm {
-    pub resources: HashMap<i32, String>, pub rooms_dir: String, pub rooms: Vec<RoomData>, pub pathing: crate::path::Pathing, pub counts: Option<HashMap<(i32, i32), u64>>, pub cur_packet: Vec<u8>, pub outbox: Vec<(i32, Vec<u8>)>, pub temp_string: String, pub first_dynamic_resource: i32, pub scripts: Option<crate::lua::Scripts>, pub trace: Option<Vec<String>>, pub diff: bool, pub diff_stats: HashMap<String, (u64, u64, u64)>, room_cache: HashMap<String, std::rc::Rc<crate::room::Room>>,
+    pub resources: HashMap<i32, String>, pub debug_on: bool, pub rooms_dir: String, pub rooms: Vec<RoomData>, pub pathing: crate::path::Pathing, pub counts: Option<HashMap<(i32, i32), u64>>, pub cur_packet: Vec<u8>, pub outbox: Vec<(i32, Vec<u8>)>, pub temp_string: String, pub first_dynamic_resource: i32, pub scripts: Option<crate::lua::Scripts>, pub trace: Option<Vec<String>>, pub diff: bool, pub diff_stats: HashMap<String, (u64, u64, u64)>, room_cache: HashMap<String, std::rc::Rc<crate::room::Room>>,
     pub free_nodes: Vec<i32>, pub save_requested: bool, pub terminate: Option<bool>, pub session_last_msg: HashMap<i32, i64>, pub session_ip: HashMap<i32, [u8; 16]>, pub net_requests: Vec<NetRequest>, pub game: Game, pub objects: Vec<Obj>, pub lists: Vec<(i32, i32)>, pub strings: Vec<String>, pub tables: Vec<HashMap<i64, (i32, i32)>>,
     pub timers: HashMap<i32, Timer>, pub next_timer: i32, pub now_ms: i64, posted: VecDeque<(i32, i32, Named)>, pub built_in: [i32; 4],
     pub missing: HashMap<i32, (u64, String)>, pub log: Vec<String>, err_count: HashMap<String, u64>, depth: usize, pub statements: u64, limit: u64, pub where_: (i32, i32), pub cur_class: i32, pub rng: Rng,
@@ -35,7 +35,7 @@ pub struct Vm {
 
 impl Vm {
     pub fn new(game: Game) -> Vm {
-        Vm { resources: HashMap::new(), rooms_dir: String::new(), rooms: Vec::new(), pathing: crate::path::Pathing::new(None), counts: None, cur_packet: vec![], outbox: vec![], temp_string: String::new(), first_dynamic_resource: i32::MAX, scripts: None, trace: None, diff: false, diff_stats: HashMap::new(), room_cache: HashMap::new(), free_nodes: Vec::new(), save_requested: false, terminate: None, session_last_msg: HashMap::new(), session_ip: HashMap::new(), net_requests: Vec::new(), game, objects: Vec::new(), lists: Vec::with_capacity(1 << 26), strings: Vec::new(), tables: Vec::new(), timers: HashMap::new(), next_timer: 1, now_ms: 0, posted: VecDeque::new(), built_in: [0; 4],
+        Vm { resources: HashMap::new(), debug_on: std::env::var("PRIME_DEBUG").is_ok(), rooms_dir: String::new(), rooms: Vec::new(), pathing: crate::path::Pathing::new(None), counts: None, cur_packet: vec![], outbox: vec![], temp_string: String::new(), first_dynamic_resource: i32::MAX, scripts: None, trace: None, diff: false, diff_stats: HashMap::new(), room_cache: HashMap::new(), free_nodes: Vec::new(), save_requested: false, terminate: None, session_last_msg: HashMap::new(), session_ip: HashMap::new(), net_requests: Vec::new(), game, objects: Vec::new(), lists: Vec::with_capacity(1 << 26), strings: Vec::new(), tables: Vec::new(), timers: HashMap::new(), next_timer: 1, now_ms: 0, posted: VecDeque::new(), built_in: [0; 4],
              missing: HashMap::new(), log: Vec::new(), err_count: HashMap::new(), depth: 0, statements: 0, limit: MAX_STATEMENTS * 100, where_: (0, 0), cur_class: 0, rng: Rng::new() }
     }
     /// "Class.Message" of the handler that is running (error context)
@@ -416,7 +416,13 @@ impl Vm {
             23 => { let mut i = 0; while i + 1 < n.len() { self.add_packet(n[i], n[i + 1]); i += 2; } 0 }   // AddPacket(size, data, ...) (commcli.c)
             24 | 25 => { let sv = n[0]; if tag(sv) != T_SESSION { self.err(&format!("SendPacket to non-session {}", tag(sv))); return 0; } let body = if f == 25 { self.cur_packet.clone() } else { std::mem::take(&mut self.cur_packet) }; if !body.is_empty() { self.outbox.push((data(sv), body)); } 0 }
             26 => { self.cur_packet.clear(); 0 }
-            22 => 0,                                         // Debug
+            22 => {   // Debug: silent unless PRIME_DEBUG is set, then one line on stderr (server.log) with the arguments joined
+                if self.debug_on {
+                    let t: Vec<String> = n.iter().map(|&v| match tag(v) { T_INT => data(v).to_string(), _ => self.str_of(v).unwrap_or_else(|| "?".into()) }).collect();
+                    eprintln!("DEBUG {}", t.join(" "));
+                }
+                0
+            }
             35 => {   // SetString(dest, src): a string, a message or class name, or an int 
                 let (mut d, src) = (n[0], n[1]); let sd = data(src);
                 if tag(d) == T_NIL { self.strings.push(String::new()); d = mk(T_STRING, (self.strings.len() - 1) as i32); } else if tag(d) != T_STRING { self.err("SetString non-string"); return 0; }

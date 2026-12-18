@@ -111,7 +111,7 @@ properties:
    piBotFleePct = 35
    // Playerbot hunting: a bot hunts only in rooms whose monsters are between these percents of its own health (1-50 scale rating).
    piBotHuntBandLow = 1
-   piBotHuntBandHigh = 85
+   piBotHuntBandHigh = 60
    // Playerbot hunting: seconds a hunter stands still after a kill, once it has picked up the drops, before it looks for the next foe (immersion: it does not clear
    // rooms). Cancelled when something attacks it; it runs while the bot heals (it leaves when whole and the time is up). Scaled by piBotTimeScale.
    piBotHuntPauseSecs = 10

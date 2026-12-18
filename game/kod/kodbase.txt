@@ -1,4 +1,4 @@
-T 29715 37163
+T 29719 37163
 C Object 10073 0
 R	object_name_rsc 20001
 R	object_desc_rsc 20002
@@ -10548,6 +10548,7 @@ M	StatusList 17722
 M	ReplyTimer 17723
 M	GetGoalNode 25137
 M	CastRescue 25235
+P		why 14524
 M	Trace 28765
 P		what 10002
 P		e 12172
@@ -18853,6 +18854,7 @@ M	NavP2008_9_2 29702
 M	NavA2008_15 29703
 M	NavA953_24 29704
 M	NavA2803_5 29705
+M	NavA2800_32 29719
 C PrimePlayerBots 25045 17724 PrimeNavData
 R	pbc_cooldown 37163
 R	pbr_hunt 36402
@@ -19665,6 +19667,11 @@ P		iSecs 17648
 M	PBotChatterTick 29681
 M	PBotIsNoHunt 29695
 P		rid 10908
+M	PBotConsiderHome 29716
+P		id 12432
+M	PBotHomeRooms 29718
+P		iHealth 10177
+P		lTown 29717
 C PrimeRules 17552 14191 PrimeRoot
 R	prime_weak_cast 36189
 Y	piDeathItemDrop 6

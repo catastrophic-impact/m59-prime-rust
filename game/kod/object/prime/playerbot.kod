@@ -983,7 +983,7 @@ messages:
       piPathState = 7;
       pbFleeing = TRUE;
       Send(self,@Trace,#what="PLANNER cannot beat the creature that blocks the way: flees, rescue");
-      Send(self,@CastRescue);
+      Send(self,@CastRescue,#why=1);
 
       return TRUE;
    }
@@ -1211,7 +1211,7 @@ messages:
             piPathState = 7;
             pbFleeing = TRUE;
             Send(self,@Trace,#what="PLANNER hurt in the fight: flees, rescue");
-            Send(self,@CastRescue);
+            Send(self,@CastRescue,#why=2);
 
             return;
          }
@@ -1558,6 +1558,7 @@ messages:
       if what <> $ AND piDoing = PBD_HUNT AND IsClass(what,&Monster)
       {
          ++piKills;
+         Debug("PBOT-KILL bot",piBotId,"room",piNavRid,"level",Send(what,@GetLevel));
          piHuntFails = 0;
          piLootRow = Send(what,@GetRow);
          piLootCol = Send(what,@GetCol);
@@ -1716,6 +1717,12 @@ messages:
       if GetTime() >= piPhaseEnd
       {
          // an empty roam (no foe anywhere in the room) is a failed attempt: after the rule piBotHuntFailLimit of them in a row the bot gives the hunt up instead of roaming for ever
+         // foes that are there but cannot be got at from this part of the room (a room cut in two: it came in by a door on the foeless side): no second and third roam, it gives up at once
+         if plHuntSkip <> $ AND piHuntFails > 0
+         {
+            piHuntFails = Send(Send(SYS,@GetPrime),@PBotHuntFailLimit) - 1;
+         }
+
          Send(self,@HuntAttemptFailed,#why="no foe in the room");
          // foes it gave up on are tried again after a roam (with few monsters in a room every one was on the list for ever and the bot only roamed)
          plHuntSkip = $;
@@ -1933,6 +1940,7 @@ messages:
 
       // too hurt: it drops the fight and runs to the nearest door of the room
       Send(self,@Trace,#what="fight: too hurt, flees at health %",#a=iPct);
+      Debug("PBOT-FLEE bot",piBotId,"room",piNavRid,"health",Send(self,@GetHealth));
       pbFleeing = TRUE;
       Send(self,@EnterStateWait,#actnow=TRUE);
       lRoom = Send(oPrime,@NavRoom,#rid=piNavRid);
@@ -3431,7 +3439,7 @@ messages:
       return;
    }
 
-   CastRescue()
+   CastRescue(why = 0)
    "The one jump a bot may make: truly stuck (or without any way on), it casts Rescue, whatever its class; players in the room hear the cast and five to nine seconds later it is taken home (RescueTimer)."
    {
       if ptRescue <> $
@@ -3439,6 +3447,7 @@ messages:
          return;
       }
 
+      Debug("PBOT-RESCUE bot",piBotId,"room",piNavRid,"why",why);
       Send(self,@StopMoving);
       piDoing = PBD_IDLE;
       piJourneyRid = 0;
@@ -3516,8 +3525,7 @@ messages:
       ++piGiveUps;
       if piGiveUps >= 6 AND GetTime() - piGiveSince >= 120 AND ptRescue = $
       {
-         Debug("PBOT-FIX stuck for good, casting Rescue: bot",piBotId,"room",piNavRid,"at",Send(self,@GetRow),Send(self,@GetCol),"give-ups",piGiveUps,"since",GetTime() - piGiveSince,"s");
-         Send(self,@CastRescue);
+         Send(self,@CastRescue,#why=3);
 
          return TRUE;
       }
@@ -3675,6 +3683,7 @@ messages:
    EnterUnderworld()
    "Beaten: the body stands in the underworld (a real body in a real room) a minute or two, then walks to a portal and goes through it to an inn."
    {
+      Debug("PBOT-DEATH bot",piBotId,"room",piNavRid,"health max",Send(self,@GetMaxHealth));
       Send(self,@StopMoving);
       piNavRid = RID_UNDERWORLD;
       piNavNode = 0;

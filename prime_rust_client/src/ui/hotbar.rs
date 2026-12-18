@@ -10,8 +10,8 @@ const COMMAND: &str = "Companions attack";
 /// activeSkills.ts: the skills the player uses, with the server's number
 const ACTIVE_SKILLS: &[(&str, u32)] = &[("shield slam", 407)];
 
-#[derive(Clone, Copy, PartialEq)] pub(super) enum Kind { Spell, Item, Skill, Command }
-const KINDS: [(Kind, &str); 4] = [(Kind::Spell, "spell"), (Kind::Item, "item"), (Kind::Skill, "skill"), (Kind::Command, "command")];
+#[derive(Clone, Copy, PartialEq)] pub(super) enum Kind { Spell, Item, Skill, Command, Attack }
+const KINDS: [(Kind, &str); 5] = [(Kind::Attack, "attack"), (Kind::Spell, "spell"), (Kind::Item, "item"), (Kind::Skill, "skill"), (Kind::Command, "command")];
 #[derive(Clone)] pub(super) struct Slot { kind: Kind, res: u32, icon: u32, name: String }
 struct Cooldown { start: Instant, length: Duration, unconfirmed: Option<(i32, Instant)> }
 struct Slots([Option<Slot>; N]);
@@ -48,7 +48,7 @@ impl Ui {
                     if i < N { self.bar.slots[i] = Some(Slot { kind: k.0, res, icon, name: name.into() }); }
                 }
                 self.bar.owner = owner;
-                if self.bar.slots.iter().flatten().any(|s| s.kind == Kind::Skill) { g.request_stats(4)?; }
+                g.request_stats(4)?;
             }
         }
         if let Some(c) = self.bar.cooldown.as_mut() {
@@ -84,7 +84,7 @@ impl Ui {
             Kind::Spell => g.spells.iter().find(|s| s.object.id == id).map(|s| object(&s.object)),
             Kind::Item => g.inventory.iter().find(|o| o.id == id).map(object),
             Kind::Skill => g.stats.get(&4)?.iter().find_map(|s| match s.value { StatValue::List { id: i, icon, .. } if i == id => Some(Slot { kind, res: s.name, icon, name: g.name(s.name) }), _ => None }),
-            Kind::Command => None,
+            Kind::Command | Kind::Attack => None,
         }
     }
     /// something let go over slot `i`
@@ -127,6 +127,10 @@ impl Ui {
                 None => g.say_line(format!("You don't know the spell {}.", s.name)),
             },
             Kind::Command => return self.verb(g, "attack".into()),
+            Kind::Attack => match self.target.filter(|t| *t != g.me) {
+                Some(t) => return g.attack(t),
+                None => g.say_line("Select a target first: click an enemy, or press ] for the nearest.".into()),
+            },
             Kind::Skill => {
                 let known = g.stats.get(&4).map_or(true, |l| l.iter().any(|x| Self::same(g, &s, x.name)));
                 match ACTIVE_SKILLS.iter().find(|a| a.0.eq_ignore_ascii_case(&s.name)) {
@@ -175,10 +179,11 @@ impl Ui {
                 },
                 Kind::Spell => { let o = g.spells.iter().find(|x| Self::same(g, &s, x.object.name)).map(|x| x.object.clone()); let known = o.is_some(); (o, known, 0, false) }
                 Kind::Skill => (None, g.stats.get(&4).map_or(true, |l| l.iter().any(|x| Self::same(g, &s, x.name))), 0, false),
-                Kind::Command => (None, true, 0, false),
+                Kind::Command | Kind::Attack => (None, true, 0, false),
             };
             Self::frame(fb, b, if worn { WORN } else { SLOT });
-            if s.kind == Kind::Command { fb.text(b[0] + 10, b[1] + 18, "Atk", 0xffff6050); }
+            if s.kind == Kind::Attack { fb.text(b[0] + 10, b[1] + 18, "Atk", 0xffff6050); }
+            else if s.kind == Kind::Command { fb.text(b[0] + 10, b[1] + 18, "Pet", 0xffff6050); }
             else { self.picture(fb, g, object.as_ref().map_or(s.icon, |o| o.icon), object.as_ref(), inner); }
             if !available { Self::shade(fb, inner, 0.0); }
             if let (Kind::Spell, true, Some(c)) = (s.kind, available, &self.bar.cooldown) {
@@ -195,14 +200,14 @@ impl Ui {
     }
     pub(super) fn picker_draw(&mut self, fb: &mut Fb, g: &Game, sw: i32, sh: i32) {
         let Some(slot) = self.bar.picker else { return };
-        let mut choices = vec![Slot { kind: Kind::Command, res: 0, icon: 0, name: COMMAND.into() }];
+        let mut choices = vec![Slot { kind: Kind::Attack, res: 0, icon: 0, name: "Attack".into() }, Slot { kind: Kind::Command, res: 0, icon: 0, name: COMMAND.into() }];
+        // the skills the player uses (the others work by themselves)
+        for s in g.stats.get(&4).into_iter().flatten() {
+            if let StatValue::List { icon, .. } = s.value { let name = g.name(s.name); if ACTIVE_SKILLS.iter().any(|a| a.0.eq_ignore_ascii_case(&name)) { choices.push(Slot { kind: Kind::Skill, res: s.name, icon, name }); } }
+        }
         let mut spells: Vec<Slot> = g.spells.iter().filter_map(|s| Self::slot_for(g, Kind::Spell, s.object.id)).collect();
         spells.sort_by_key(|s| s.name.to_lowercase());
         choices.append(&mut spells);
-        // one row per kind of item; things that come in amounts (shillings) are left out
-        for o in g.inventory.iter().filter(|o| o.amount.is_none()) {
-            if !choices.iter().any(|c| c.kind == Kind::Item && c.res == o.name) { choices.extend(Self::slot_for(g, Kind::Item, o.id)); }
-        }
         let fit = ((sh - 190) / 30).clamp(1, 12); let shown = (choices.len() as i32).min(fit);
         self.bar.scroll = self.bar.scroll.min(choices.len() as i32 - shown);
         let (w, h) = (330, shown * 30 + 84); let b = [(sw - w) / 2, (sh - h) / 2 - 20, w, h];
