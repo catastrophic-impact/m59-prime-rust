@@ -15,7 +15,7 @@ mod rng;
 #[path = "../../prime_rust/src/path.rs"]
 #[allow(dead_code)]
 mod path;
-mod arena; mod arena_show; mod chess; mod audio; mod critters; mod nature; mod ambient_sounds; mod flyers; mod mail; mod news; mod effects; mod profanity; mod settings; mod follow; mod formats; mod friends; mod game; mod group; mod guild; mod pets; mod quests; mod gfx; mod live; mod login; mod render; mod ui;
+mod prof; mod arena; mod arena_show; mod chess; mod audio; mod critters; mod nature; mod ambient_sounds; mod flyers; mod mail; mod news; mod effects; mod profanity; mod settings; mod follow; mod formats; mod friends; mod game; mod group; mod guild; mod pets; mod quests; mod gfx; mod live; mod login; mod render; mod ui;
 use miniquad as mq; mod net; mod wire;
 use std::time::{Duration, Instant};
 
@@ -132,6 +132,7 @@ impl App {
         self.view.pitch = self.view.outside.tilt(self.view.pitch, -dy * MOUSE_PITCH * sy as f32 / 15.0);
     }
     fn draw(&mut self, ctx: &mut dyn mq::RenderingBackend) {
+        prof::begin();
         let (w, h) = mq::window::screen_size(); let (w, h) = (w as usize, h as usize);
         if (self.fb.w, self.fb.h) != (w, h) { self.fb = gfx::Fb::new(w, h); }
         self.fb.px.fill(0);
@@ -154,6 +155,7 @@ impl App {
             let r = self.g.conn.send(&[proto_gen::BP_REQ_QUIT as u8]); self.check(r); std::process::exit(0);
         }
         ctx.commit_frame();
+        prof::mark(10); prof::end(w, h);
     }
     fn char_event(&mut self, c: char, _: mq::KeyMods, _: bool) {
         // the letter of the key that just opened the chat line is not part of the line
@@ -216,7 +218,7 @@ fn main() -> Result<(), String> {
     // before logging in: the room's music comes with the first packets
     if window { audio::start(&assets); gfx::init(&assets); }
     let conf = || {
-        let mut c = mq::conf::Conf { window_title: "Meridian 59 Prime (Rust client)".into(), window_width: 960, window_height: 640, ..Default::default() };
+        let mut c = mq::conf::Conf { window_title: "Meridian 59 Prime (Rust client)".into(), window_width: std::env::var("PRIME_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| w.parse().ok().zip(h.parse().ok()))).map_or(960, |s: (i32, i32)| s.0), window_height: std::env::var("PRIME_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| w.parse().ok().zip(h.parse().ok()))).map_or(640, |s: (i32, i32)| s.1), ..Default::default() };
         c.platform.linux_backend = mq::conf::LinuxBackend::X11WithWaylandFallback; c
     };
     // a window without --user starts at the login screen

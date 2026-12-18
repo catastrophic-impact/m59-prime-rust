@@ -109,9 +109,13 @@ void main() {
   vec3 added = vec3(0.0);
   bool wall = length(vNormal) > 0.5;
   bool xMajor = abs(vNormal.x) > abs(vNormal.y);
+  // vMask holds one bit per light (16 per float): shift the bits out as the loop goes, and stop when none are left
+  float maskLo = floor(vMask.x + 0.5); float maskHi = floor(vMask.y + 0.5);
   for (int i = 0; i < 32; i++) {
-    if (float(i) >= lightCount) break;
-    if (mod(floor(floor((i < 16 ? vMask.x : vMask.y) + 0.5) / exp2(mod(float(i), 16.0)) + 0.0001), 2.0) < 0.5) continue;
+    if (float(i) >= lightCount || (maskLo < 0.5 && maskHi < 0.5)) break;
+    float bit;
+    if (i < 16) { bit = mod(maskLo, 2.0); maskLo = floor(maskLo * 0.5); } else { bit = mod(maskHi, 2.0); maskHi = floor(maskHi * 0.5); }
+    if (bit < 0.5) continue;
     vec3 d = vPos - lightPos[i].xyz;
     float reach = abs(lightPos[i].w);
     float off; float radial;
@@ -303,6 +307,7 @@ impl Renderer {
         if mood.on { self.sun.update(ctx, mood.hour); self.corners.update(ctx); }
         if mood.on { self.glow.begin(ctx); } else { ctx.begin_default_pass(PassAction::clear_color(0.0, 0.0, 0.0, 1.0)); }
         if !blind { self.sky.draw(ctx, g, &self.pal, &cam, &mood, self.weather.sky_gain(mood.on)); }
+        crate::prof::mark(0);
         let lights = g.live.as_ref().filter(|_| crate::settings::on("dynamicLighting")).map_or(vec![], |l| self.objects.lights(g, &l.room));
         if let Some(l) = g.live.as_ref() {
             let verts: Vec<&Vec<[f32; 20]>> = self.meshes.iter().map(|m| &m.verts).collect();
@@ -310,6 +315,7 @@ impl Renderer {
                 for (m, v) in self.meshes.iter().zip(masks) { ctx.buffer_update(m.bind.vertex_buffers[1], BufferSource::slice(&v)); }
             }
         }
+        crate::prof::mark(1);
         let (mut light_pos, mut light_color) = ([[0.0f32; 4]; 32], [[0.0f32; 3]; 32]);
         for (i, l) in lights.iter().enumerate() {
             light_pos[i] = [l.x as f32, l.y as f32, l.z as f32, (if l.highlight { -l.scale } else { l.scale } / 2.0) as f32];
@@ -344,14 +350,18 @@ impl Renderer {
             ctx.apply_uniforms(UniformsSource::table(&u));
             ctx.draw(0, m.count, 1);
         }
+        crate::prof::mark(2);
         if let Some(l) = g.live.as_ref().filter(|_| !blind) { self.ground.draw(ctx, g, &l.room, &cam, &mood, if season[0] > 0.5 { Some(season[1] as u8) } else { None }, season[3]); }
+        crate::prof::mark(3);
         let glow_uniforms = room_uniforms([0.0; 2], self.sun.rect, self.corners.rect, false, 1.0);
         if blind { self.objects.labels.clear(); self.objects.picks.clear(); self.objects.tops.clear(); }
         else if let Some(l) = g.live.take() {
             self.outside.enter(g, cam.eye);
             self.objects.draw(ctx, g, &l.room, &lights, &self.pal, &cam, &mood, &self.sun);
             self.outside.leave(g);
+            crate::prof::mark(4);
             self.weather.draw(ctx, g, &l.room, &lights, &cam, &mood);
+            crate::prof::mark(5);
             self.objects.picks.retain(|p| p.0 != outside::SELF_ID);
             g.live = Some(l);
         }
@@ -366,6 +376,7 @@ impl Renderer {
             self.glow.finish(ctx, &mood.mood);
         }
         self.post.draw(ctx, !blind && (g.fx.blur > 0.0 || g.fx.waver > 0.0), g.fx.invert > 0.0);
+        crate::prof::mark(6);
         // name labels: projected like the shader does, and hidden behind walls
         let project = |g: &Game, x: f64, y: f64, z: f64| {
             let d = [x as f32 - cam.eye[0], y as f32 - cam.eye[1], z as f32 - cam.eye[2]];
@@ -430,7 +441,9 @@ impl Renderer {
         if g.fx.invert > 0.0 { for p in fb.px.iter_mut().filter(|p| **p >> 24 != 0) { *p ^= 0xffffff; } }
         for c in g.fx.washes() { fb.wash(c); }
         if self.weather.flash > 0.01 && !blind { fb.wash(((self.weather.flash * 0.16 * 255.0) as u32) << 24 | 0xffffff); }
+        crate::prof::mark(7);
         top(fb, g);
+        crate::prof::mark(8);
         let rgba: Vec<u8> = fb.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect();
         let (ow, oh, px) = (fb.w, fb.h, &rgba[..]);
         if !matches!(&self.ui, Some((_, a, b)) if (*a, *b) == (ow, oh)) {
@@ -445,5 +458,6 @@ impl Renderer {
         ctx.apply_bindings(ui);
         ctx.draw(0, 6, 1);
         ctx.end_render_pass();
+        crate::prof::mark(9);
     }
 }
