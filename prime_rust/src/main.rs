@@ -86,6 +86,7 @@ fn boot(args: &[String]) -> Result<(), String> {
     println!("objects {}, list nodes {}, strings {}, instructions {}, rooms loaded {}", vm.objects.len(), vm.lists.len(), vm.strings.len(), vm.statements, vm.rooms.len());
     if let Some(i) = args.iter().position(|a| a == "--send") { let (obj, msg) = (vm.built_in[args[i + 1].parse::<usize>().unwrap_or(0)], vm.msg_id_by_name(&args[i + 2]).unwrap_or(0)); let r = vm.top_level(obj, msg, &vec![]); println!("sent {} to object {obj}: returned tag {} data {}", args[i + 2], vm::tag(r), vm::data(r)); }   // run one message once (script tests)
     if args.iter().any(|a| a == "--profile") { for l in lua::profile_report(&vm) { println!("{l}"); } }
+    if args.iter().any(|a| a == "--cost") { for l in vm.cost_lines(15) { println!("{l}"); } }
     for l in &vm.log { println!("  engine: {l}"); }
     let mut miss: Vec<_> = vm.missing.iter().collect(); miss.sort();
     for (f, (count, w)) in miss { println!("  MISSING built-in {f} x{count} (first in {w})"); }

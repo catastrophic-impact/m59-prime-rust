@@ -322,6 +322,7 @@ impl Net {
             ("show", "users") => { let mut out = vec![format!("{:>7} {}", "Object", "Account")]; for u in &self.users { out.push(format!("{:>7} {}", u.obj, self.accounts.values().find(|a| a.id == u.account).map_or("?".into(), |a| a.name.clone()))); } Some(out) }
             ("show", "status") => Some(vec![format!("objects {} (deleted {}), list nodes {} (free {}), strings {}, tables {}, timers {}, sessions {}, accounts {}, users {}, game time {} s, instructions {}",
                 vm.objects.len(), vm.objects.iter().filter(|o| o.deleted).count(), vm.lists.len(), vm.free_nodes.len(), vm.strings.len(), vm.tables.len(), vm.timer_count(), self.sessions.len(), self.accounts.len(), self.users.len(), vm.now_ms / 1000, vm.statements)]),
+            ("show", "cost") => { let mut out = vm.cost_lines(15); out.push("(top-level calls by worst time; only calls over 20 ms are logged as SLOW-CALL)".into()); Some(out) }
             ("show", "time") => Some(vec![format!("game time {} s since the world began", vm.now_ms / 1000)]),
             ("show", "timers") => { let mut out = vec![format!("{} timers", vm.timer_count())]; out.extend(vm.timer_lines(20)); Some(out) }
             ("create", "account") if a.len() > 3 => { if self.find_account(w[2]).is_some() { return Some(vec![format!("Account {} already exists.", w[2])]); } let id = self.create_account(vm, w[2], w[3]); Some(vec![format!("Created ACCOUNT {id}.")]) }

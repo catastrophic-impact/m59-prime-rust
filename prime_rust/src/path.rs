@@ -15,12 +15,12 @@ pub struct Door { pub row: i32, pub col: i32, pub lrow: i32, pub lcol: i32 }
 pub struct Place<'a> { pub rd: usize, pub room: &'a Rc<Room>, pub rows: i32, pub cols: i32, pub file: &'a str, pub blockers: &'a [(i32, f64, f64)] }
 
 #[derive(Clone)] struct Waypoint { rd: usize, gx: f64, gy: f64, x: f64, y: f64 }
-struct Grid { version: u32, ncols: usize, nrows: usize, links: Vec<u8>, g: Vec<f32>, parent: Vec<i32>, stamp: Vec<u32>, closed: Vec<u8>, cur: u32 }
+pub struct Grid { version: u32, ncols: usize, nrows: usize, links: Vec<u8>, g: Vec<f32>, parent: Vec<i32>, stamp: Vec<u32>, closed: Vec<u8>, cur: u32 }
 #[derive(Clone)] pub struct PlannerState { avoid: Vec<(i64, i64)>, no_way: HashMap<String, f64>, wp: HashMap<i32, Waypoint> }
 pub struct Pathing {
     pub body_radius: f64, pub avoid: Vec<(i64, i64)>, pub cache_dir: Option<String>, pub log: Vec<String>,
     pub mob_planner: bool, pub now_ms: f64, no_way: HashMap<String, f64>, wp: HashMap<i32, Waypoint>,   // now_ms: the clock of the no-way memory (a test sets it)
-    grids: HashMap<usize, Option<Grid>>, pub doors: HashMap<usize, Vec<Door>>,   // by room data number
+    pub grids: HashMap<usize, Option<Grid>>, pub doors: HashMap<usize, Vec<Door>>,   // by room data number
 }
 fn key(r: &Rc<Room>) -> usize { Rc::as_ptr(r) as usize }
 /// which of its 8 neighbours a body in cell (c, r) can walk to

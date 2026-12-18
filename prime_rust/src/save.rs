@@ -56,10 +56,19 @@ pub fn load_world(file: &str, vm: &mut Vm, extra: &mut dyn Extra) -> Result<(), 
     if !b.starts_with(MAGIC) { return Err(format!("{file}: not a save of this engine")); }
     let mut r = Rd { b: &b, p: MAGIC.len() };
     vm.now_ms = r.i64()?; vm.next_timer = r.i32()?; for i in 0..4 { vm.built_in[i] = r.i32()?; }
-    vm.objects.clear();
+    vm.objects.clear(); let mut grown_seen: std::collections::HashSet<i32> = Default::default();
     for i in 0..r.n()? {
         let (class, deleted, len) = (r.i32()?, r.i32()? == 1, r.n()?);
         let Some(k) = vm.game.classes.get(&class) else { return Err(format!("save: object {i} has class {class}, which the compiled game no longer has")) };
+        // DEV CONVENIENCE: a Kod change that only ADDED properties at the end of a class (a leaf class's own new ones) loads: the missing ones get the class defaults. Said once per class.
+        let grown = len > 0 && len < 1 + k.num_props && 1 + k.num_props - len <= 16 && !deleted;
+        if grown {
+            let mut chain = vec![]; let mut x = class; loop { chain.push(x); let sup = vm.game.classes[&x].super_id; if sup <= 0 || !vm.game.classes.contains_key(&sup) { break; } x = sup; }
+            let mut defaults = vec![0i32; 1 + k.num_props]; for &c in chain.iter().rev() { for &(i, v) in &vm.game.classes[&c].prop_defaults { if (i as usize) < defaults.len() { defaults[i as usize] = v; } } }
+            let mut p = Vec::with_capacity(1 + k.num_props); for _ in 0..len { p.push(r.i32()?); } p.extend_from_slice(&defaults[len..]);
+            if grown_seen.insert(class) { println!("save: class {} grew from {} to {} properties: the new ones start at their defaults", k.name, len, 1 + k.num_props); }
+            vm.objects.push(Obj { id: i as i32, class, p, deleted }); continue;
+        }
         if len != 1 + k.num_props && !(deleted && len == 0) {   // a collected object (gc_objects) keeps its id but no properties
              return Err(format!("save: object {i} ({}) has {len} properties, the compiled game has {}: the Kod changed since the save", k.name, 1 + k.num_props)); }
         let mut p = Vec::with_capacity(len); for _ in 0..len { p.push(r.i32()?); }

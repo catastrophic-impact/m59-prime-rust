@@ -1,4 +1,4 @@
-T 29719 37163
+T 29725 37163
 C Object 10073 0
 R	object_name_rsc 20001
 R	object_desc_rsc 20002
@@ -10445,6 +10445,7 @@ Y	piReplyKind 246
 Y	piNextChat 247
 Y	piAwayRid 248
 Y	piAwayNode 249
+Y	plPortalTrip 250
 M	Delete 29
 M	ShowDesc 10078
 M	SomeoneSaid 10144
@@ -10630,6 +10631,10 @@ P		oFoe 29608
 M	ApproachStep 29697
 M	HuntCanReach 29715
 P		what 10002
+M	PortalTrip 29722
+P		lTrip 29721
+M	PortalWalk 29723
+M	PortalUse 29724
 C PrimeAdmin 25103 25045 PrimePlayerBots
 R	pa_denied 36705
 R	pa_no_player 36706
@@ -19672,6 +19677,11 @@ P		id 12432
 M	PBotHomeRooms 29718
 P		iHealth 10177
 P		lTown 29717
+M	PBotRoomPeople 29720
+P		rid 10908
+M	PBotPortalTrip 29725
+P		rid 10908
+P		oBot 17683
 C PrimeRules 17552 14191 PrimeRoot
 R	prime_weak_cast 36189
 Y	piDeathItemDrop 6

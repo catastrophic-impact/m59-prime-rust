@@ -230,7 +230,9 @@ impl Admin {
         out.push(format!("{{\"summary\":true,\"ok\":{ok},\"bad\":{bad}}}")); out.push(":>".into()); out
     }
     pub fn run(&mut self, line: &str, vm: &mut Vm, net: &mut Net) -> Vec<String> {
-        let w: Vec<&str> = line.split_whitespace().collect(); if w.is_empty() { return vec![]; }
+        let mut w: Vec<&str> = line.split_whitespace().collect(); if w.is_empty() { return vec![]; }
+        // the old blakserv form `set object N prop int V` (the debug tools use it) is the same as `set object N property prop int V`
+        if w.len() >= 6 && w[0].eq_ignore_ascii_case("set") && (w[1].eq_ignore_ascii_case("object") || w[1].eq_ignore_ascii_case("o")) && !w[3].eq_ignore_ascii_case("property") { w.insert(3, "property"); }
         if let Some(out) = net.admin_command(vm, &w) { return out; }
         if w.len() == 5 && w[..3].join(" ").eq_ignore_ascii_case("set account admin") && ["on", "off"].contains(&w[4]) { return self.set_admin(vm, net, w[3], w[4] == "on"); }
         let a: Vec<String> = w.iter().map(|x| x.to_lowercase()).collect(); let obj_word = |s: &String| s == "object" || s == "o";
@@ -293,6 +295,10 @@ impl Admin {
             if pid < 0 { return vec![format!("Cannot find property '{}' in CLASS {}.", w[4], vm.game.classes[&class].name)]; }
             let v = match self.parse_value(vm, w[5], w.get(6).copied().unwrap_or("")) { Ok(v) => v, Err(e) => return vec![e + "."] };
             vm.objects[id as usize].p[pid as usize] = v; return vec![format!("Set OBJECT {id} {} = {} {}", w[4], tagname(tag(v)), self.data_name(vm, v))];
+        }
+        if a[0] == "show" && a.get(1).map_or(false, |x| x == "dstrs") && w.len() > 2 {   // the debug strings of a class, as the trace ring names them (DEBUGSTR n): `n<TAB>text`
+            let Some(c) = Self::class_by_name(vm, w[2]) else { return vec![format!("Cannot find CLASS {}.", w[2])] };
+            let mut out = vec![":<".to_string()]; for (i, t) in vm.game.classes[&c].dstrs.iter().enumerate() { out.push(format!("{i}\t{}", t.replace('\n', " "))); } out.push(":>".into()); return out;
         }
         if a[0] == "show" && a.get(1).map_or(false, |x| x == "list") && w.len() > 2 { let mut out = vec![":<".to_string()]; self.list_paren(vm, w[2].parse().unwrap_or(-1), &mut out); out.push(":>".into()); return out; }
         if a[0] == "show" && a.get(1).map_or(false, |x| x == "difftest") { let mut v: Vec<String> = vm.diff_stats.iter().map(|(k, s)| format!("{k}: compared {}, same {}, differ {}", s.0 + s.1, s.0, s.1)).collect(); v.push(":>".into()); return v; }

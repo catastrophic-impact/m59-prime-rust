@@ -74,7 +74,8 @@ impl Scripts {
         g.set("send", lua.create_function(move |_, (o, msg, parms): (i32, String, Option<Table>)| {
             let m = *ids2.get(&msg.to_lowercase()).ok_or_else(|| lerr(format!("no message {msg}")))?; let mut named = vec![];
             if let Some(t) = parms { for p in t.pairs::<String, i32>() { let (k, val) = p?; named.push((*ids2.get(&k.to_lowercase()).ok_or_else(|| lerr(format!("no parameter {k}")))?, val)); } }
-            Ok(vm().send(o, m, &named))
+            let v = vm(); if v.aborted { return Err(lerr("call aborted by the runaway guard".to_string())); }
+            Ok(v.send(o, m, &named))
         })?)?;
         // room data number of a ROOM_DATA value, or nil
         g.set("roomdata", lua.create_function(|_, v: i32| Ok(if tag(v) == T_ROOM_DATA && (data(v) as usize) < vm().rooms.len() { Some(data(v)) } else { None }))?)?;

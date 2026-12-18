@@ -12,6 +12,15 @@ pub fn data(v: i32) -> i32 { (v << 4) >> 4 }
 pub fn mk(t: u32, d: i32) -> i32 { ((t << 28) | (d as u32 & 0x0fff_ffff)) as i32 }
 pub fn with_data(v: i32, d: i32) -> i32 { ((v as u32 & 0xf000_0000) | (d as u32 & 0x0fff_ffff)) as i32 }
 pub const KOD_TRUE: i32 = (1 << 28) + 1; pub const KOD_FALSE: i32 = 1 << 28;
+/// a top-level call slower than this (ms) is logged when it is a new worst for its handler
+const SLOW_CALL_MS: f64 = 20.0;
+/// a single built-in (path planner, room grid build ...) slower than this (ms) is counted
+const SLOW_BUILTIN_MS: f64 = 2.0;
+#[derive(Default, Clone)] pub struct Cost { pub count: u64, pub total_ms: f64, pub max_ms: f64, pub max_instr: u64, pub max_sends: u64 }
+/// RUNAWAY GUARDS (the compiled interpreter's 40M-statement limit does not see Lua scripts): one top-level call may send at most this many messages and run this many seconds, then it is aborted (every
+/// further send of that call fails, a Lua script is unwound with an error); at most this many posted followups and timers per call / per tick; logs and Debug lines are rate limited. Normal worst call: ~30000 sends, 0.2 s.
+const MAX_SENDS_PER_CALL: u64 = 3_000_000; const MAX_CALL_SECS: f64 = 8.0; const MAX_FOLLOWUPS: u32 = 50_000; const MAX_TIMERS_PER_TICK: u32 = 100_000;
+const MAX_DEBUG_PER_SEC: u32 = 100; const NOTES_PER_MINUTE: u32 = 20;
 const MAX_DEPTH: usize = 100; const MAX_STATEMENTS: u64 = 40_000_000;
 
 macro_rules! place { ($s:expr, $ri:expr) => {{ let d = &$s.rooms[$ri]; crate::path::Place { rd: $ri, room: &d.room, rows: d.facts.rows, cols: d.facts.cols, file: &d.file, blockers: &d.blockers } }}; }
@@ -30,13 +39,13 @@ pub struct Vm {
     pub resources: HashMap<i32, String>, pub debug_on: bool, pub rooms_dir: String, pub rooms: Vec<RoomData>, pub pathing: crate::path::Pathing, pub counts: Option<HashMap<(i32, i32), u64>>, pub cur_packet: Vec<u8>, pub outbox: Vec<(i32, Vec<u8>)>, pub temp_string: String, pub first_dynamic_resource: i32, pub scripts: Option<crate::lua::Scripts>, pub trace: Option<Vec<String>>, pub diff: bool, pub diff_stats: HashMap<String, (u64, u64, u64)>, room_cache: HashMap<String, std::rc::Rc<crate::room::Room>>,
     pub free_nodes: Vec<i32>, pub save_requested: bool, pub terminate: Option<bool>, pub session_last_msg: HashMap<i32, i64>, pub session_ip: HashMap<i32, [u8; 16]>, pub net_requests: Vec<NetRequest>, pub game: Game, pub objects: Vec<Obj>, pub lists: Vec<(i32, i32)>, pub strings: Vec<String>, pub tables: Vec<HashMap<i64, (i32, i32)>>,
     pub timers: HashMap<i32, Timer>, pub next_timer: i32, pub now_ms: i64, posted: VecDeque<(i32, i32, Named)>, pub built_in: [i32; 4],
-    pub missing: HashMap<i32, (u64, String)>, pub log: Vec<String>, err_count: HashMap<String, u64>, depth: usize, pub statements: u64, limit: u64, pub where_: (i32, i32), pub cur_class: i32, pub rng: Rng,
+    pub missing: HashMap<i32, (u64, String)>, pub log: Vec<String>, err_count: HashMap<String, u64>, depth: usize, pub statements: u64, limit: u64, pub cost: HashMap<(i32, i32), Cost>, pub sends: u64, pub aborted: bool, max_sends: u64, call_sends0: u64, notes: HashMap<String, (std::time::Instant, u32, u32)>, debug_win: (std::time::Instant, u32, u32), pub slow_builtins: HashMap<String, (u64, f64)>, pub builtin_totals: Vec<(u64, f64)>, call_stack: Vec<(i32, i32)>, top_t0: Option<std::time::Instant>, slow_sample: Option<String>, pub where_: (i32, i32), pub cur_class: i32, pub rng: Rng,
 }
 
 impl Vm {
     pub fn new(game: Game) -> Vm {
         Vm { resources: HashMap::new(), debug_on: std::env::var("PRIME_DEBUG").is_ok(), rooms_dir: String::new(), rooms: Vec::new(), pathing: crate::path::Pathing::new(None), counts: None, cur_packet: vec![], outbox: vec![], temp_string: String::new(), first_dynamic_resource: i32::MAX, scripts: None, trace: None, diff: false, diff_stats: HashMap::new(), room_cache: HashMap::new(), free_nodes: Vec::new(), save_requested: false, terminate: None, session_last_msg: HashMap::new(), session_ip: HashMap::new(), net_requests: Vec::new(), game, objects: Vec::new(), lists: Vec::with_capacity(1 << 26), strings: Vec::new(), tables: Vec::new(), timers: HashMap::new(), next_timer: 1, now_ms: 0, posted: VecDeque::new(), built_in: [0; 4],
-             missing: HashMap::new(), log: Vec::new(), err_count: HashMap::new(), depth: 0, statements: 0, limit: MAX_STATEMENTS * 100, where_: (0, 0), cur_class: 0, rng: Rng::new() }
+             missing: HashMap::new(), log: Vec::new(), err_count: HashMap::new(), depth: 0, statements: 0, limit: MAX_STATEMENTS * 100, cost: HashMap::new(), sends: 0, aborted: false, max_sends: std::env::var("PRIME_MAX_SENDS_PER_CALL").ok().and_then(|v| v.parse().ok()).unwrap_or(MAX_SENDS_PER_CALL), call_sends0: 0, notes: HashMap::new(), debug_win: (std::time::Instant::now(), 0, 0), slow_builtins: HashMap::new(), builtin_totals: vec![(0, 0.0); 256], call_stack: Vec::new(), top_t0: None, slow_sample: None, where_: (0, 0), cur_class: 0, rng: Rng::new() }
     }
     /// "Class.Message" of the handler that is running (error context)
     pub fn where_str(&self) -> String { match self.game.classes.get(&self.where_.0) { Some(k) => format!("{}.{}", k.name, self.msg_name(self.where_.1)), None => String::new() } }
@@ -102,10 +111,59 @@ impl Vm {
         if self.depth > 0 { self.send(id, 10, named); } else { self.top_level(id, 10, named); }   // CONSTRUCTOR_MSG
         id
     }
+    /// a log line of a kind (SLOW-CALL, PATH-SLOW ...): at most NOTES_PER_MINUTE per kind per minute, the rest are only counted ("n more suppressed" in the next line)
+    pub fn note(&mut self, kind: &str, text: String) {
+        let e = self.notes.entry(kind.to_string()).or_insert((std::time::Instant::now(), 0, 0));
+        if e.0.elapsed().as_secs() >= 60 { *e = (std::time::Instant::now(), 0, e.2); }
+        if e.1 >= NOTES_PER_MINUTE { e.2 += 1; return; }
+        e.1 += 1; let sup = std::mem::take(&mut e.2);
+        self.log.push(if sup > 0 { format!("{text} ({sup} {kind} lines suppressed before this one)") } else { text });
+    }
+    /// every 1024 sends of a call: has it sent too many messages or run too long? Then it is aborted.
+    fn runaway_check(&mut self) {
+        let Some(t0) = self.top_t0 else { return };
+        let (n, secs) = (self.sends - self.call_sends0, t0.elapsed().as_secs_f64());
+        if n > self.max_sends || secs > MAX_CALL_SECS {
+            let chain: Vec<String> = self.call_stack.iter().map(|&(c, m)| format!("{}.{}", self.game.classes.get(&c).map_or("?", |k| k.name.as_str()), self.msg_name(m))).collect();
+            self.err(&format!("RUNAWAY CALL ABORTED after {n} sends and {secs:.1} s, in: {}", chain.join(" > ")));
+            self.aborted = true;
+        }
+    }
+    /// ALWAYS-ON COST TRACKER: wall time and compiled instructions of every top-level call (a timer, a client message), kept per class.message: count, total, worst. Time is the measure that matters (the server runs one
+    /// thread, a slow call stalls everybody) and it also covers Lua scripts, which do not count instructions. A call over SLOW_CALL_MS is logged when it is a new worst for its handler. Read with admin `show cost`.
+    fn track(&mut self, obj: i32, msg: i32, t0: std::time::Instant, instr0: u64, sends0: u64) {
+        let ms = t0.elapsed().as_secs_f64() * 1000.0; let instr = self.statements - instr0; let sends = self.sends - sends0; let sample = self.slow_sample.take();
+        let class = self.objects.get(obj as usize).map_or(0, |o| o.class);
+        let c = self.cost.entry((class, msg)).or_default(); c.count += 1; c.total_ms += ms;
+        if ms > c.max_ms {
+            c.max_ms = ms; c.max_instr = instr; c.max_sends = sends;
+            if ms >= SLOW_CALL_MS { let k = self.game.classes.get(&class).map_or("?".to_string(), |k| k.name.clone()); let m = self.msg_name(msg); self.note("SLOW-CALL", format!("SLOW-CALL {k}.{m} {ms:.1} ms, {sends} sends, {instr} instructions (new worst); when it got slow it was in: {}", sample.unwrap_or_else(|| "(not sampled)".into()))); }
+        }
+    }
+    pub fn cost_lines(&self, n: usize) -> Vec<String> {
+        let mut v: Vec<_> = self.cost.iter().collect(); v.sort_by(|a, b| b.1.max_ms.partial_cmp(&a.1.max_ms).unwrap());
+        let mut out = vec![format!("{:>9} {:>9} {:>9} {:>10} {:>12} {:>9}  top-level call", "worst ms", "avg ms", "calls", "max sends", "worst instr", "total ms")];
+        for ((cl, m), c) in v.into_iter().take(n) { let k = self.game.classes.get(cl).map_or("?".to_string(), |k| k.name.clone()); out.push(format!("{:>9.2} {:>9.3} {:>9} {:>10} {:>12} {:>9.0}  {}.{}", c.max_ms, c.total_ms / c.count as f64, c.count, c.max_sends, c.max_instr, c.total_ms, k, self.msg_name(*m))); }
+        let mut t: Vec<(usize, &(u64, f64))> = self.builtin_totals.iter().enumerate().filter(|(_, x)| x.0 > 0).collect(); t.sort_by(|a, b| b.1 .1.partial_cmp(&a.1 .1).unwrap());
+        for (f, (n, ms)) in t.into_iter().take(6) { out.push(format!("{ms:>9.0} {:>9.4} {:>9} {:>10} {:>12} {:>9}  built-in {f}: total ms, avg ms, calls (SendMessage 11 not timed)", ms / *n as f64, n, "", "", "")); }
+        let mut b: Vec<_> = self.slow_builtins.iter().collect(); b.sort_by(|a, c| c.1 .1.partial_cmp(&a.1 .1).unwrap());
+        for (k, (n, ms)) in b.into_iter().take(8) { out.push(format!("{ms:>9.2} {:>9} {:>9} {:>10} {:>12} {:>9}  {k} (slow built-in: worst ms, count)", "", n, "", "", "")); }
+        out
+    }
     pub fn top_level(&mut self, obj: i32, msg: i32, named: &Named) -> i32 {
+        let t0 = std::time::Instant::now(); let (instr0, sends0) = (self.statements, self.sends);
+        self.top_t0 = Some(t0); self.slow_sample = None; self.aborted = false; self.call_sends0 = self.sends;
+        let ret = self.top_level_inner(obj, msg, named);
+        self.top_t0 = None; self.track(obj, msg, t0, instr0, sends0);
+        ret
+    }
+    fn top_level_inner(&mut self, obj: i32, msg: i32, named: &Named) -> i32 {
         let start = self.statements; self.limit = start + MAX_STATEMENTS;
         let ret = self.send(obj, msg, named);
+        let mut followups = 0u32;
         while let Some((o, m, n)) = self.posted.pop_front() {
+            followups += 1; if followups > MAX_FOLLOWUPS { self.err("too many posted followups in one call: the rest are dropped"); self.posted.clear(); break; }
+            if self.aborted { self.posted.clear(); break; }
             self.limit = self.statements + MAX_STATEMENTS;
             if self.statements - start > 10 * MAX_STATEMENTS { self.err("too many instructions in posted followups"); self.posted.clear(); break; }
             self.send(o, m, &n);
@@ -118,6 +176,7 @@ impl Vm {
         loop {
             let t = self.timers.iter().filter(|(_, t)| t.at <= ms).min_by_key(|(id, t)| (t.at, **id)).map(|(id, _)| *id);
             let Some(id) = t else { return fired };
+            if fired > MAX_TIMERS_PER_TICK { self.err("too many timers fired in one tick (a timer that re-creates itself with no delay?): the rest wait for the next tick"); return fired; }
             let t = self.timers.remove(&id).unwrap(); self.now_ms = self.now_ms.max(t.at); fired += 1;
             if self.obj(t.obj).is_some() { self.top_level(t.obj, t.msg, &vec![(30, mk(T_TIMER, id))]); }
         }
@@ -127,16 +186,27 @@ impl Vm {
         loop { let k = self.game.classes.get(&c)?; if let Some(h) = k.messages.get(&msg) { return Some((h.clone(), c)); } if k.super_id <= 0 { return None; } c = k.super_id; }
     }
     pub fn send(&mut self, obj_id: i32, msg: i32, named: &Named) -> i32 {
+        if self.aborted { return 0; }
         if let Some(t) = &mut self.trace { let mut n = named.clone(); n.sort(); t.push(format!("send {obj_id} {msg} {n:?}")); }   // named parameters have no order
         let Some(o) = self.obj(obj_id) else { let m = self.msg_name(msg); self.err(&format!("send {m}: no object {obj_id}")); return 0 };
         let class = o.class;
         let Some((h, hc)) = self.lookup(class, msg) else { let (cn, m) = (self.game.classes[&class].name.clone(), self.msg_name(msg)); self.err(&format!("class {cn} has no handler for {m}")); return 0 };
         if self.depth >= MAX_DEPTH { self.err("message depth exceeded"); return 0; }
+        self.sends += 1; if self.sends & 1023 == 0 { self.sample_if_slow(); self.runaway_check(); }
+        self.call_stack.push((class, msg));
         self.depth += 1; let saved = std::mem::take(&mut self.where_); let saved_class = self.cur_class;
         // a Lua script replaces the compiled handler (only the outermost one: while a difftest traces, everything inside runs compiled)
         let script = if self.trace.is_none() { self.scripts.as_ref().and_then(|s| s.get(hc, msg)) } else { None };
         let ret = match script { Some(f) => crate::lua::run_script(self, f, obj_id, msg, named, &h, hc), None => self.run_chain(obj_id, msg, named, h, hc) };
-        self.depth -= 1; self.where_ = saved; self.cur_class = saved_class; ret
+        self.depth -= 1; self.call_stack.pop(); self.where_ = saved; self.cur_class = saved_class; ret
+    }
+    /// every 1024 sends: if this top-level call has already run past SLOW_CALL_MS and nothing was noted yet, remember the handler chain it is in now (the likely culprit) for the SLOW-CALL line
+    fn sample_if_slow(&mut self) {
+        if self.slow_sample.is_some() { return; }
+        let Some(t0) = self.top_t0 else { return };
+        if t0.elapsed().as_secs_f64() * 1000.0 < SLOW_CALL_MS { return; }
+        let chain: Vec<String> = self.call_stack.iter().map(|&(c, m)| format!("{}.{}", self.game.classes.get(&c).map_or("?", |k| k.name.as_str()), self.msg_name(m))).collect();
+        self.slow_sample = Some(chain.join(" > "));
     }
     /// Propagate from a script: the handler of the next class up (a script if there is one, else the compiled code), like the compiled PROPAGATE
     pub fn propagate_from(&mut self, obj_id: i32, msg: i32, named: &Named, hc: i32) -> i32 {
@@ -375,7 +445,25 @@ impl Vm {
     /// four Kod ints (row, col, finerow, finecol) -> ROO (x, y)
     fn pos_of(&self, v: &[i32]) -> Option<(f64, f64)> { if v.len() < 4 || v[..4].iter().any(|&x| tag(x) != T_INT) { return None; } Some((grid_to_roo(data(v[1]), data(v[3])), grid_to_roo(data(v[0]), data(v[2])))) }
     // ---- the C built-ins (blakserv/ccode.c): the first ones; anything else is counted in `missing` ----
+    /// every built-in call is timed; one over SLOW_BUILTIN_MS is counted per built-in number and calling handler (admin `show cost`), and logged the first time (BUILTIN-SLOW)
     pub fn call(&mut self, f: i32, me: i32, loc: &mut [i32], n: &[i32], named: &Named) -> i32 {
+        if self.aborted { return 0; }
+        if f == 11 { return self.call_inner(f, me, loc, n, named); }   // SendMessage: its time is the nested handler's, already tracked
+        let grids0 = if f == 81 { self.pathing.grids.len() } else { 0 }; let plog0 = self.pathing.log.len();
+        let goal = if f == 81 && n.len() >= 9 && n[5..9].iter().all(|&v| tag(v) == T_INT && (data(v) as usize) < loc.len()) { n[5..7].iter().map(|&v| data(loc[data(v) as usize])).collect::<Vec<_>>() } else { vec![] };
+        let t0 = std::time::Instant::now();
+        let r = self.call_inner(f, me, loc, n, named);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if let Some(t) = self.builtin_totals.get_mut(f as usize) { t.0 += 1; t.1 += ms; }
+        if f == 81 && ms >= SLOW_CALL_MS { let built = self.pathing.grids.len() > grids0; let room = if n.is_empty() { -1 } else { data(n[0]) }; let start = if n.len() > 2 { (data(n[1]), data(n[2])) } else { (0, 0) }; self.note("PATH-SLOW", format!("PATH-SLOW {ms:.1} ms room index {room} start {start:?} goal {goal:?} grid built in this call: {built}, result {}, planner says: {}", data(r), self.pathing.log[plog0.min(self.pathing.log.len())..].join(" | "))); }
+        if ms >= SLOW_BUILTIN_MS {
+            let k = format!("built-in {f} in {}", self.where_str());
+            let e = self.slow_builtins.entry(k.clone()).or_insert((0, 0.0)); e.0 += 1;
+            if ms > e.1 { e.1 = ms; if ms >= SLOW_CALL_MS { self.note("BUILTIN-SLOW", format!("BUILTIN-SLOW {k} {ms:.1} ms")); } }
+        }
+        r
+    }
+    fn call_inner(&mut self, f: i32, me: i32, loc: &mut [i32], n: &[i32], named: &Named) -> i32 {
         let int = |v: i32| mk(T_INT, v);
         match f {
             1 => { let c = n[0]; if tag(c) != T_CLASS { self.err("CreateObject of non-class"); return 0; } let id = self.create_object(data(c), named); mk(T_OBJECT, id) }
@@ -418,6 +506,8 @@ impl Vm {
             26 => { self.cur_packet.clear(); 0 }
             22 => {   // Debug: silent unless PRIME_DEBUG is set, then one line on stderr (server.log) with the arguments joined
                 if self.debug_on {
+                    if self.debug_win.0.elapsed().as_secs() >= 1 { if self.debug_win.2 > 0 { eprintln!("DEBUG ({} lines suppressed in the last second)", self.debug_win.2); } self.debug_win = (std::time::Instant::now(), 0, 0); }
+                    if self.debug_win.1 >= MAX_DEBUG_PER_SEC { self.debug_win.2 += 1; return 0; } self.debug_win.1 += 1;
                     let t: Vec<String> = n.iter().map(|&v| match tag(v) { T_INT => data(v).to_string(), _ => self.str_of(v).unwrap_or_else(|| "?".into()) }).collect();
                     eprintln!("DEBUG {}", t.join(" "));
                 }

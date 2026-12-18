@@ -17,6 +17,8 @@ constants:
    PBA_INN = 2
    PBA_HUNT = 3
    PB_MAX_HUNTERS = 3
+   // a street or inn with this many bots and players in it is full: a bot that wants company looks for a room that is not
+   PB_ROOM_FULL = 5
    PBA_SHOP = 4
    PBA_DEAD = 5
 
@@ -2289,9 +2291,9 @@ messages:
    }
 
    PBotChoose(id = 0)
-   "A new activity, by weight: hunting most, then the town, the inn and shopping."
+   "A new activity, by weights that follow the bot's life: a temperament from its id (some bots are hunters, some townsfolk), what it did last (just back from a hunt: rest and talk first), what it carries (poor: hunt, rich: shop)."
    {
-      local iRoll, iAct, lTowns;
+      local lId, iPrev, iGold, iDrive, iHunt, iShop, iTown, iInn, iRoll, iAct, lTowns;
 
       // now and then it moves to another town (so every town has some), never before a player's eyes
       if Random(1,100) <= 25 AND NOT Send(self,@PBotWatched,#id=id)
@@ -2300,17 +2302,56 @@ messages:
          Send(self,@PBotSet,#id=id,#pos=7,#value=Nth(lTowns,Random(1,Length(lTowns))));
       }
 
-      iRoll = Random(1,100);
+      lId = Send(self,@PBotIdentity,#id=id);
+      if lId = $
+      {
+         return;
+      }
+
+      // (the activity that has just ended is still in the identity)
+      iPrev = Nth(lId,8);
+      iGold = Nth(lId,11);
+
+      // temperament 20..80 from the id (fixed for the bot's life): how much it likes to hunt against living in town
+      iDrive = id * 7 - (id * 7 / 61) * 61 + 20;
+
+      iHunt = iDrive;
+      if iGold < 100
+      {
+         iHunt = iHunt + 20;
+      }
+
+      iShop = 10;
+      if iGold >= 300
+      {
+         iShop = 25;
+      }
+
+      if iGold < 30 OR iPrev = PBA_SHOP
+      {
+         iShop = 0;
+      }
+
+      iTown = 10 + (100 - iDrive) / 2;
+      iInn = 15;
+      if iPrev = PBA_HUNT
+      {
+         // back from a hunt: it rests and tells of it before it goes out again
+         iHunt = iHunt / 3;
+         iInn = 45;
+      }
+
+      iRoll = Random(1,iHunt + iShop + iTown + iInn);
       iAct = PBA_INN;
-      if iRoll <= 40
+      if iRoll <= iHunt
       {
          iAct = PBA_HUNT;
       }
-      else if iRoll <= 55
+      else if iRoll <= iHunt + iShop
       {
          iAct = PBA_SHOP;
       }
-      else if iRoll <= 80
+      else if iRoll <= iHunt + iShop + iTown
       {
          iAct = PBA_TOWN;
       }
@@ -2328,6 +2369,29 @@ messages:
       lRoom = Send(self,@NavRoom,#rid=rid);
 
       return lRoom <> $ AND Length(First(lRoom)) >= 3;
+   }
+
+   PBotRoomPeople(rid = 0)
+   "How many bots with a body in this town room and players are in it now (the measure of a full inn or street, PB_ROOM_FULL)."
+   {
+      local i, iCount, oRoom;
+
+      iCount = 0;
+      foreach i in plPBotBodies
+      {
+         if Send(Nth(i,2),@GetNavRid) = rid AND Send(Nth(i,2),@GetOwner) <> $
+         {
+            ++iCount;
+         }
+      }
+
+      oRoom = Send(SYS,@FindRoomByNum,#num=rid);
+      if oRoom <> $
+      {
+         iCount = iCount + Send(oRoom,@CountHoldingHowMany,#class=&User);
+      }
+
+      return iCount;
    }
 
    PBotRoomCrowd(rid = 0,id = 0)
@@ -2356,7 +2420,7 @@ messages:
    PBotHuntRoom(id = 0)
    "A hunt room whose monsters suit the bot and whose shortest known nav route is survivable at sprint speed, else $."
    {
-      local lId, i, lFit, iHealth, oBot, iStartRid, iStartNode, oOwner, lRoute, lRoutes, bReach;
+      local lId, i, lFit, iHealth, oBot, iStartRid, iStartNode, oOwner, lRoute, lRoutes, bReach, iWeakest;
 
       lId = Send(self,@PBotIdentity,#id=id);
       iHealth = Nth(lId,5);
@@ -2383,14 +2447,8 @@ messages:
          if Nth(i,2) * 100 >= iHealth * piBotHuntBandLow AND Nth(i,2) * 100 <= iHealth * piBotHuntBandHigh
             AND NOT Send(self,@PBotNightRoomClosed,#rid=First(i))
          {
-            bReach = FALSE;
-            foreach lRoute in lRoutes
-            {
-               if lRoute = First(i)
-               {
-                  bReach = TRUE;
-               }
-            }
+            // (one list search, not a loop over every reachable room)
+            bReach = (FindListElem(lRoutes,First(i)) <> 0);
             if bReach AND Send(self,@PBotRoomCrowd,#rid=First(i),#id=id) < PB_MAX_HUNTERS
             {
                lFit = Cons(i,lFit);
@@ -2400,7 +2458,19 @@ messages:
 
       if lFit = $
       {
-         return $;
+         // A WEAK BOT (no room in its band): the weakest reachable room, if there is one. It only fights foes it can beat (PlayerBot.HuntFoe), and gives the hunt up when there are none.
+         iWeakest = 999999;
+         foreach i in plPBotRooms
+         {
+            if Nth(i,2) < iWeakest AND FindListElem(lRoutes,First(i)) <> 0 AND NOT Send(self,@PBotNightRoomClosed,#rid=First(i))
+               AND Send(self,@PBotRoomCrowd,#rid=First(i),#id=id) < PB_MAX_HUNTERS
+            {
+               iWeakest = Nth(i,2);
+               lFit = i;
+            }
+         }
+
+         return lFit;
       }
 
       return Nth(lFit,Random(1,Length(lFit)));
@@ -2409,7 +2479,7 @@ messages:
    PBotStart(id = 0,act = 0,keep = FALSE)
    "Begin an activity; keep = it was already going (it has come back into the game part way through). A body a player can see does not appear or vanish: it walks to a door, or goes on where it is."
    {
-      local lId, lRegion, lRooms, iEnd, oBot, bWatched, iRid, lRoom, iRoll;
+      local lId, lRegion, lRooms, iEnd, oBot, bWatched, iRid, lRoom, iRoll, lPick, i;
 
       lId = Send(self,@PBotIdentity,#id=id);
       if lId = $
@@ -2514,6 +2584,21 @@ messages:
          lRooms = Nth(lRegion,2);
       }
 
+      // a room that is full (PB_ROOM_FULL bots and players) is passed over for one that is not, if there is one
+      lPick = $;
+      foreach i in lRooms
+      {
+         if Send(self,@PBotRoomPeople,#rid=i) < PB_ROOM_FULL
+         {
+            lPick = Cons(i,lPick);
+         }
+      }
+
+      if lPick <> $
+      {
+         lRooms = lPick;
+      }
+
       iRid = Nth(lRooms,Random(1,Length(lRooms)));
 
       // away from its town (back from a hunt): it walks home
@@ -2554,12 +2639,9 @@ messages:
       {
          if Nth(i,2) * 100 >= iHealth * piBotHuntBandLow AND Nth(i,2) * 100 <= iHealth * piBotHuntBandHigh
          {
-            foreach lRoute in lRoutes
+            if FindListElem(lRoutes,First(i)) <> 0
             {
-               if lRoute = First(i)
-               {
-                  ++iCount;
-               }
+               ++iCount;
             }
          }
       }
@@ -2650,7 +2732,7 @@ messages:
    PBotTravel(id = 0,rid = 0)
    "Its body walks to a room: from where it stands, or from where it was last (a bot out of the world is set down at a door there, or in its home town if it has no place yet)."
    {
-      local oBot, lId, iFrom, lRegion;
+      local oBot, lId, iFrom, lRegion, lTrip;
 
       oBot = Send(self,@PBotBodyOf,#id=id);
       if oBot = $ OR rid = 0
@@ -2671,9 +2753,100 @@ messages:
          Send(self,@PBotPlaceAtDoor,#id=id,#rid=iFrom);
       }
 
+      lTrip = Send(self,@PBotPortalTrip,#oBot=oBot,#rid=rid);
+      if lTrip <> $
+      {
+         Send(oBot,@PortalTrip,#lTrip=lTrip);
+
+         return;
+      }
+
       Send(oBot,@Journey,#rid=rid);
 
       return;
+   }
+
+   PBotPortalTrip(oBot = $,rid = 0)
+   "Is the town's travel portal the better way to the room rid? Then [ portal room, row, col, arrival room, row, col, rid, GetTime() ], else $ (walk). The bot stands in a town; the portal of the town nearest the destination is the way out, taken when walking would be 3 rooms longer than the walk to the portal plus the walk from the arrival (a near town is walked to)."
+   {
+      local lPoints, lPoint, lA, lB, lTown, lRoute, iFrom, iNode, iHealth, iCostA, iCostB, iBestB, lWalk;
+
+      iFrom = Send(oBot,@GetNavRid);
+      iNode = Send(oBot,@GetNavNode);
+      iHealth = Send(oBot,@GetHealth);
+      lPoints = Send(Send(SYS,@GetTravelNetwork),@GetPoints);
+
+      // the portal of the town it stands in (a travel point of the main network in one of the town's street rooms)
+      lA = $;
+      foreach lTown in Send(self,@NavTowns)
+      {
+         if FindListElem(Nth(lTown,2),iFrom) <> 0 OR FindListElem(Nth(lTown,3),iFrom) <> 0
+         {
+            foreach lPoint in lPoints
+            {
+               if Nth(lPoint,3) = 1 AND FindListElem(Nth(lTown,2),Nth(lPoint,4)) <> 0
+               {
+                  lA = lPoint;
+               }
+            }
+         }
+      }
+
+      if lA = $
+      {
+         return $;
+      }
+
+      iCostA = 0;
+      if iFrom <> Nth(lA,4)
+      {
+         lRoute = Send(self,@PBotRouteEstimate,#fromRid=iFrom,#fromNode=iNode,#toRid=Nth(lA,4),#iHealth=iHealth);
+         if lRoute = $
+         {
+            return $;
+         }
+
+         iCostA = Nth(lRoute,2);
+      }
+
+      // the arrival nearest the destination (a portal of the main network that has a baked map)
+      lB = $;
+      iBestB = 999999;
+      foreach lPoint in lPoints
+      {
+         if Nth(lPoint,3) = 1 AND First(lPoint) <> First(lA) AND Send(self,@PBotDoorsOf,#rid=Nth(lPoint,4)) <> $
+         {
+            iCostB = 0;
+            if Nth(lPoint,4) <> rid
+            {
+               lRoute = Send(self,@PBotRouteEstimate,#fromRid=Nth(lPoint,4),#fromNode=1,#toRid=rid,#iHealth=iHealth);
+               iCostB = 999999;
+               if lRoute <> $
+               {
+                  iCostB = Nth(lRoute,2);
+               }
+            }
+
+            if iCostB < iBestB
+            {
+               iBestB = iCostB;
+               lB = lPoint;
+            }
+         }
+      }
+
+      if lB = $ OR iBestB = 999999
+      {
+         return $;
+      }
+
+      lWalk = Send(self,@PBotRouteEstimate,#fromRid=iFrom,#fromNode=iNode,#toRid=rid,#iHealth=iHealth);
+      if lWalk <> $ AND Nth(lWalk,2) < iCostA + iBestB + 3
+      {
+         return $;
+      }
+
+      return [ Nth(lA,4), Nth(lA,5), Nth(lA,6), Nth(lB,4), Nth(lB,7), Nth(lB,8), rid, GetTime() ];
    }
 
    PBotJourneyEnd(id = 0,rid = 0)

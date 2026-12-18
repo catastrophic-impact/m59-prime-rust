@@ -486,6 +486,9 @@ properties:
    // Where it is while inside a shop (it is in limbo): room and node it comes out at, and what for
    piAwayRid = 0
    piAwayNode = 0
+   // (keep NEW properties at the END of this list: a save made before them loads with them at their defaults, save.rs)
+   // A PORTAL TRIP (PBotPortalTrip): [ portal room, portal row, col, arrival room, arrival row, col, the room it is really going to, GetTime() it was planned ] or $. The bot walks to the town's travel portal and steps through it
+   plPortalTrip = $
 
 messages:
 
@@ -678,6 +681,65 @@ messages:
       return;
    }
 
+   PortalTrip(lTrip = $)
+   "Travel by the town's portal (the registry planned it): walk to the portal's room first, then to the portal itself (PortalWalk), then through it (PortalUse); the rest of the way is the journey's."
+   {
+      plPortalTrip = lTrip;
+      piDoingArg = 0;
+      if piNavRid = First(lTrip)
+      {
+         Send(self,@PortalWalk);
+
+         return;
+      }
+
+      Send(self,@Journey,#rid=First(lTrip));
+
+      return;
+   }
+
+   PortalWalk()
+   "In the portal's room: walk to the portal square."
+   {
+      local oPrime;
+
+      oPrime = Send(SYS,@GetPrime);
+      piJourneyRid = 0;
+      pbParked = FALSE;
+      piDoing = PBD_TRANSIT;
+      plNavDoor = $;
+      piGoalNode = Send(oPrime,@NavNearest,#rid=piNavRid,#row=Nth(plPortalTrip,2),#col=Nth(plPortalTrip,3));
+      Send(self,@WalkTo,#iRow=Nth(plPortalTrip,2),#iCol=Nth(plPortalTrip,3));
+
+      return;
+   }
+
+   PortalUse()
+   "At the end of the walk to the portal: through it, to the arrival square of the town it leads to, and the journey goes on from there. A trip that is old, or is not at the portal, is dropped and the journey goes on on foot."
+   {
+      local lTrip, iDrow, iDcol, iFinal;
+
+      lTrip = plPortalTrip;
+      plPortalTrip = $;
+      iFinal = Nth(lTrip,7);
+      iDrow = Send(self,@GetRow) - Nth(lTrip,2);
+      iDcol = Send(self,@GetCol) - Nth(lTrip,3);
+      if piNavRid <> First(lTrip) OR GetTime() - Nth(lTrip,8) > 600 OR iDrow * iDrow + iDcol * iDcol > 16
+      {
+         Debug("PBOT-PORTAL bot",piBotId,"not at its portal, goes on foot to",iFinal);
+         Send(self,@Journey,#rid=iFinal);
+
+         return;
+      }
+
+      Debug("PBOT-PORTAL bot",piBotId,"through the portal of room",First(lTrip),"to room",Nth(lTrip,4),"going to",iFinal);
+      piJourneyRid = iFinal;
+      Send(self,@StopMoving);
+      Send(Send(SYS,@GetPrime),@PBotPlace,#id=piBotId,#rid=Nth(lTrip,4),#row=Nth(lTrip,5),#col=Nth(lTrip,6));
+
+      return;
+   }
+
    JourneyStep()
    "In a room on a journey: arrived, or the next door of the route (planned again in each room, from where it stands and how hurt it is)."
    {
@@ -691,6 +753,13 @@ messages:
       oPrime = Send(SYS,@GetPrime);
       // standing in a room of the route: the danger of the last leg is behind it (it zoned), so it stops running
       pbPanic = FALSE;
+      if plPortalTrip <> $ AND piNavRid = First(plPortalTrip) AND piJourneyRid = piNavRid
+      {
+         Send(self,@PortalWalk);
+
+         return;
+      }
+
       if piNavRid = piJourneyRid
       {
          rDest = piJourneyRid;
@@ -716,6 +785,7 @@ messages:
       lRoute = Send(oPrime,@PBotRouteEstimate,#fromRid=piNavRid,#fromNode=piNavNode,#toRid=piJourneyRid,#iHealth=Send(self,@GetHealth),#lSkip=plJourneySkip);
       if lRoute = $ OR First(lRoute) = $
       {
+         plPortalTrip = $;
          rDest = piJourneyRid;
          piJourneyRid = 0;
          Send(oPrime,@PBotJourneyFailed,#id=piBotId,#rid=rDest);
@@ -1873,7 +1943,7 @@ messages:
    HuntFight(iPct = 100)
    "Something is on it: give up a foe it cannot reach, run for a door when badly hurt (it fights back if followed)."
    {
-      local oPrime, lRoom, lDoors, lDoor, lBest, iBest, iDist, lPos;
+      local oPrime, lRoom, lDoors, lDoor, lBest, iBest, iDist, lPos, bFire;
 
       oPrime = Send(SYS,@GetPrime);
       if pbFleeing
@@ -1889,6 +1959,7 @@ messages:
          Send(self,@Trace,#what="fight: my health %",#a=iPct,#b="foe health",#c=Send(poTarget,@GetHealth),#d="distance squared (squares)",#e=iDist / FINENESS_SQUARED);
       }
 
+      bFire = FALSE;
       if poTarget <> poHuntFoe OR GetTime() - piHuntSince < 0
       {
          poHuntFoe = poTarget;
@@ -1898,42 +1969,53 @@ messages:
          piHuntDistBest = iDist;
          piHuntDistAt = GetTime();
       }
-      else if Send(poTarget,@GetHealth) < piHuntFoeHp OR Send(self,@GetHealth) < piHuntMyHp
+      else
       {
-         piHuntSince = GetTime();
-         piHuntFoeHp = Send(poTarget,@GetHealth);
-         piHuntMyHp = Send(self,@GetHealth);
-         piHuntDistBest = iDist;
-         piHuntDistAt = GetTime();
-      }
-      else if iDist + FINENESS_SQUARED < piHuntDistBest
-      {
-         // getting closer (by more than a square)
-         piHuntDistBest = iDist;
-         piHuntDistAt = GetTime();
-      }
-      else if GetTime() - piHuntDistAt >= 3 AND iDist > 9 * FINENESS_SQUARED AND Send(self,@ApproachFoe,#oFoe=poTarget)
-      {
-         return;
-      }
-      else if GetTime() - piHuntDistAt >= 8 AND iDist > 9 * FINENESS_SQUARED
-      {
-         // 8 seconds and no closer to a foe more than 3 squares away: it cannot get at that one (across water, a ledge it cannot jump)
-         Send(self,@HuntLetBe,#why="no closer to its foe in 8 s");
+         // COMMON-SENSE RULES for a foe it cannot get at: closer, or hurting the foe, means it can be reached (the clock for "no closer" starts again);
+         // only being hurt itself does not (an archer or caster on a ledge hurts it and is never reached)
+         if iDist + FINENESS_SQUARED < piHuntDistBest OR Send(poTarget,@GetHealth) < piHuntFoeHp
+         {
+            piHuntDistBest = iDist;
+            piHuntDistAt = GetTime();
+         }
 
-         return;
-      }
-      else if GetTime() - piHuntSince >= 20
-      {
-         // 20 seconds and nobody hurt: it cannot get at that one (behind a wall, across water); it lets it be for a while
-         Send(self,@HuntLetBe,#why="foe not hurt in 20 s");
+         if Send(poTarget,@GetHealth) < piHuntFoeHp OR Send(self,@GetHealth) < piHuntMyHp
+         {
+            piHuntSince = GetTime();
+            piHuntFoeHp = Send(poTarget,@GetHealth);
+            piHuntMyHp = Send(self,@GetHealth);
+         }
 
-         return;
+         if GetTime() - piHuntDistAt >= 3 AND iDist > 9 * FINENESS_SQUARED AND Send(self,@ApproachFoe,#oFoe=poTarget)
+         {
+            return;
+         }
+
+         if GetTime() - piHuntDistAt >= 8 AND iDist > 9 * FINENESS_SQUARED
+         {
+            // 8 seconds and no closer to a foe more than 3 squares away: it cannot get at that one (across water, a ledge it cannot jump).
+            // If it is not hurting the bot, the bot picks another foe. If it IS hurting the bot (ranged attack, spell), the bot gets to safety: Rescue and out of the room.
+            if iPct >= 90
+            {
+               Send(self,@HuntLetBe,#why="no closer to its foe in 8 s");
+
+               return;
+            }
+
+            bFire = TRUE;
+         }
+         else if GetTime() - piHuntSince >= 20
+         {
+            // 20 seconds and nobody hurt: it cannot get at that one (behind a wall, across water); it lets it be for a while
+            Send(self,@HuntLetBe,#why="foe not hurt in 20 s");
+
+            return;
+         }
       }
 
       // it flees when badly hurt (the rule piBotFleePct) or as soon as the fight turns losing (it cannot kill the foe before the foe kills it any more): at 35 percent there was no time left, a foe takes
       // about a fifth of a bot's health a second
-      if iPct >= Send(Send(SYS,@GetPrime),@PBotFleePct) AND Send(self,@PathCanKill,#oFoe=poTarget)
+      if NOT bFire AND iPct >= Send(Send(SYS,@GetPrime),@PBotFleePct) AND Send(self,@PathCanKill,#oFoe=poTarget)
       {
          return;
       }
@@ -1965,6 +2047,12 @@ messages:
                lBest = lDoor;
             }
          }
+      }
+
+      if bFire AND NOT pbStrict
+      {
+         Debug("PBOT-FIRE bot",piBotId,"room",piNavRid,"hurt by a foe it cannot reach, health",Send(self,@GetHealth));
+         Send(self,@CastRescue,#why=5);
       }
 
       if lBest <> $
@@ -3448,6 +3536,7 @@ messages:
       }
 
       Debug("PBOT-RESCUE bot",piBotId,"room",piNavRid,"why",why);
+      plPortalTrip = $;
       Send(self,@StopMoving);
       piDoing = PBD_IDLE;
       piJourneyRid = 0;
@@ -3486,6 +3575,7 @@ messages:
    RescueRestart()
    "A server restart: like the Rescue the stuck bot casts, at once (the registry's PBotRestartReset): stale timers and walks dropped, taken home to an inn of its home town, a new activity chosen after 20-60 s. Also revives a bot that was dead."
    {
+      plPortalTrip = $;
       if ptRescue <> $
       {
          DeleteTimer(ptRescue);
@@ -3539,6 +3629,7 @@ messages:
       local oPrime, iFrom;
 
       oPrime = Send(SYS,@GetPrime);
+      plPortalTrip = $;
       Send(self,@Trace,#what="GIVE UP at",#a=Send(self,@GetRow),#b=Send(self,@GetCol),#c="goal",#d=piPathRow,#e=piPathCol);
       if pbStrict
       {
@@ -3640,6 +3731,13 @@ messages:
       }
 
       Send(self,@StopMoving);
+      if plPortalTrip <> $
+      {
+         Send(self,@PortalUse);
+
+         return;
+      }
+
       if piDoing = PBD_WALK
       {
          piDoing = piDoingArg;
